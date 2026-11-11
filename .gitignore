@@ -1,0 +1,139 @@
+# ============================================================================
+# LA-CDM + threshold-aware rewards: .gitignore
+#
+# MIMIC-IV-Ext-CDM is credentialed PhysioNet data. Its data use agreement forbids
+# sharing the data or anything that could reproduce it. Everything below in
+# "PROTECTED" holds patient data or was derived from it: never commit it, even to a
+# private repo.
+# ============================================================================
+
+# ---------------------------------------------------------------- PROTECTED --
+# Raw and prepared data (MIMIC-CDM pickles, train/val/test CSVs with patient text)
+/data/
+/mimic*/
+*.pkl
+*.pickle
+*.parquet
+*.feather
+
+# Reward artifacts: the state model stores TF-IDF vocabularies learned from patient
+# text; severity.psv and replay tables are per patient
+/artifacts/
+
+# Trained adapters and checkpoints (fine-tuned on patient data)
+/outputs/
+*.safetensors
+*.bin
+*.pt
+*.pth
+*.ckpt
+*.joblib
+
+# Evaluation output: per-patient trajectories (patient IDs, diagnoses, tests)
+/evaluation/
+*.jsonl
+
+# Logs and experiment tracking can echo prompts, summaries and generated text
+/logs/*
+!/logs/.gitkeep
+/wandb/
+*.log
+slurm-*.out
+slurm-*.err
+*.err
+nohup.out
+core.*
+
+# Earlier rounds moved aside
+/archive/
+
+# Tables written anywhere outside data/ (analysis scripts, ad-hoc exports) may be
+# per patient. Ignored everywhere except the reviewed results/ folder.
+*.csv
+*.psv
+*.tsv
+*.npy
+*.npz
+!/results/
+!/results/**
+
+# To publish results, copy only AGGREGATE tables (results.psv, per_run.psv,
+# by_severity.psv) into a results/ folder, check them, and commit that folder.
+
+# Other model formats
+*.gguf
+*.onnx
+
+# Archives (e.g. the project zip itself, data downloads)
+*.zip
+*.tar
+*.tar.gz
+*.tgz
+*.7z
+__MACOSX/
+
+# ------------------------------------------------------------------ secrets --
+.env.*
+!.env.example
+*.key
+*.pem
+.netrc
+secrets*.y*ml
+secrets*.json
+# Optional: keep personal HPG settings (group, paths) out of the shared config
+hpg/config.local.sh
+
+# ---------------------------------------------------- environment and caches --
+.venv/
+venv/
+env/
+.env
+.cache/
+hf_cache/
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.ipynb_checkpoints/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+uv.lock
+
+# Hydra run folders (a copy of each run's config and log)
+.hydra/
+multirun/
+
+# Synthetic smoke-test data (regenerate with scripts/threshold/make_synthetic_data.py)
+/data_synth/
+
+# ------------------------------------------------------------------- editors --
+.vscode/
+.idea/
+.claude/
+.cursorignore
+*.swp
+*~
+.DS_Store
+Thumbs.db
+._*
+.nfs*
+.fuse_hidden*
+.Trash-*
+
+# ------------------------------------------- LA-CDM authors' local scratch files --
+notes.md
+project_plan.md
+/notebooks/
+slurm_rl.sh
+sweep_rl.yaml
+slurm_eval_download.sh
+slurm_quantize.sh
+run_sweep.sh
+src/test.py
+src/finetune.py
+src/demo.py
+src/config.yaml
+src/trainer/CustomGRPOTrainer.py
+Medgemma-27b-text-it-INT8/

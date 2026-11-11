@@ -1,0 +1,33 @@
+# Variant D: C plus potential-based shaping, Phi = log p(true dx | revealed tests).
+# Run with training.scale_rewards=false.
+reward_functions:
+- _target_: src.reward_function.threshold_reward.SeverityDiagnosisReward
+  artifacts_dir: artifacts/threshold
+  severity_file: severity.psv
+  correct_reward: 1.0
+  miss_reward: -0.5
+  undiagnosed_reward: null
+  weights:
+    0: 1.0
+    1: 1.5
+    2: 2.0
+  use_severity: true
+- _target_: src.reward_function.format_reward.FormatReward
+  invalid_reward: 0.0
+  valid_reward: 1.0
+- _target_: src.reward_function.threshold_reward.ThresholdTestReward
+  artifacts_dir: artifacts/threshold
+  thresholds_file: thresholds.psv
+  rule: any
+  justified_reward: 0.05
+  unjustified_reward: -0.05
+  premature_stop_reward: -0.1
+- _target_: src.reward_function.threshold_reward.PotentialShapingReward
+  artifacts_dir: artifacts/threshold
+  scale: 0.2
+  floor: 0.01
+conf_cal_reward_func:
+  _target_: src.reward_function.conf_cal_reward.ConfidenceCalibrationReward
+  oof_reward: -1.0
+  reward_scale: 1.0
+  correctness_bonus: 0.0

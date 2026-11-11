@@ -1,0 +1,23 @@
+# Variant B: LA-CDM diagnosis + format rewards; the flat test-cost penalty is replaced by the
+# per-test threshold reward (test cost now enters through each test's harm T in the thresholds).
+reward_functions:
+  - _target_: src.reward_function.diagnosis_reward.DiagnosisReward
+    correct_reward: 1.0
+    incorrect_reward: 0.0
+    undiagnosed_reward: 0.0
+  - _target_: src.reward_function.format_reward.FormatReward
+    invalid_reward: 0.0
+    valid_reward: 1.0
+  - _target_: src.reward_function.threshold_reward.ThresholdTestReward
+    artifacts_dir: artifacts/threshold
+    thresholds_file: thresholds.psv
+    rule: any                     # any | top  (multi-class rule; ablation)
+    justified_reward: 0.05
+    unjustified_reward: -0.05
+    premature_stop_reward: -0.1   # 0 disables
+
+conf_cal_reward_func:
+  _target_: src.reward_function.conf_cal_reward.ConfidenceCalibrationReward
+  oof_reward: -1.0
+  reward_scale: 1.0
+  correctness_bonus: 0.0

@@ -1,0 +1,86 @@
+# Parameters for the threshold-aware reward pipeline.
+# Read by scripts/threshold/*.py and by src/reward_function/threshold_reward.py.
+# Every value marked "REVIEW" is a placeholder to confirm (ideally with a clinician)
+# before the main training runs.
+
+data:
+  train_data_file: data/train.csv
+  val_data_file: data/val.csv
+  test_data_file: data/test.csv
+  lab_test_mapping_file: data/lab_test_mapping.csv
+  lab_tests: [Complete Blood Count, Basic Metabolic Panel, Comprehensive Metabolic Panel,
+              Renal Function Panel, Liver Function Panel, Urinalysis, Electrolyte Panel]
+  imaging_tests: [CT, MRI, Radiograph, Ultrasound]
+  other_tests: [Physical Examination]
+  disease_list: [appendicitis, cholecystitis, diverticulitis, pancreatitis]
+
+artifacts_dir: artifacts/threshold   # where scripts 01-03 write, and the reward reads
+
+state_model:
+  seed: 269
+  subsets_per_patient: 16        # masked copies of each patient (empty + full + random subsets)
+  c_grid: [0.03, 0.1, 0.3, 1.0]  # inverse L2 strength for logistic regression, picked on val NLL
+  history_max_features: 3000
+  text_max_features: 500         # per imaging / physical-exam test
+  min_analyte_patients: 20       # drop lab analytes seen in fewer training patients
+  z_clip: 5.0
+
+test_params:
+  n_folds: 5                     # cross-fitting folds for sensitivity / specificity
+  contexts_per_test: 4           # random "already known" test sets per patient and test
+  delta_eps: 0.0                 # a test is "positive for d" if it raises p(d) by more than this
+  clip: [0.02, 0.98]
+
+thresholds:
+  # H/N = harm of treating a patient without the disease (false positive)
+  #       relative to missing the disease (false negative, N = 1). REVIEW.
+  harm_ratio:
+    appendicitis: 0.25
+    cholecystitis: 0.30
+    diverticulitis: 0.35
+    pancreatitis: 0.25
+  # Test harm T in the same utility units: T = cost_utility_scale * |LA-CDM test cost|.
+  cost_utility_scale: 0.1
+  # LA-CDM's per-test costs (configs/reward_function/defaults.yaml), copied here.
+  test_cost:
+    ct: 0.1282
+    mri: 0.4775
+    radiograph: 0.0426
+    ultrasound: 0.1264
+    physical examination: 0.0294
+    complete blood count: 0.0070
+    basic metabolic panel: 0.0292
+    comprehensive metabolic panel: 0.0624
+    renal function panel: 0.0387
+    liver function panel: 0.0405
+    urinalysis: 0.0049
+    electrolyte panel: 0.0132
+  sensitivity_multipliers: [0.5, 1.0, 2.0]   # harm-ratio sensitivity grid (Phase 2 ablation)
+
+severity:
+  # ROUND-1 ("orig") severity rules, kept to reproduce the runs made before the negation fix.
+  # Plain regex search: negated / hypothetical / indication mentions also count. Do not use for new work.
+  # Level 0 = uncomplicated, 1 = local complication, 2 = organ dysfunction.
+  negation: false
+  analytes:                       # regex on lab analyte names (case-insensitive)
+    bun: "^urea nitrogen$"
+    creatinine: "^creatinine$"
+    platelets: "^platelet count$"
+    wbc: "^white blood cells$"
+    inr: "^inr\\(pt\\)$"
+  organ_dysfunction:              # any of these -> level 2
+    creatinine_gt: 2.0            # mg/dL
+    platelets_lt: 100             # K/uL
+    inr_gt: 1.5
+  local:                          # disease-specific -> level 1
+    appendicitis:
+      imaging_regex: "perforat|abscess|phlegmon|free air|extraluminal"
+    cholecystitis:
+      imaging_regex: "gangren|emphysematous|pericholecystic (fluid|abscess)|perforat|abscess"
+      wbc_gt: 18
+    diverticulitis:
+      imaging_regex: "perforat|abscess|fistula|free air|extraluminal|obstruct"
+    pancreatitis:
+      imaging_regex: "necros|pseudocyst|pleural effusion|peripancreatic (fluid|collection)"
+      bun_gt: 25
+  weights: {0: 1.0, 1: 1.5, 2: 2.0}
