@@ -26,6 +26,10 @@ while [ $# -gt 0 ]; do
   esac; shift
 done
 case "$FROM" in data|prep|train) ;; *) echo "--from must be data, prep or train"; exit 1 ;; esac
+if [ "$ARTIFACTS_TAG" != "$EXP_TAG" ] && [ "$FROM" != train ]; then
+  echo "experiment $HPG_EXP reuses the reward files of experiment $ARTIFACTS_TAG ($THRESHOLD_ARTIFACTS_DIR);"
+  echo "build them there (--exp $ARTIFACTS_TAG --from prep), then run this one with --from train"; exit 1
+fi
 check_budget
 echo "experiment: $HPG_EXP (tag $EXP_TAG, params $PARAMS, artifacts $THRESHOLD_ARTIFACTS_DIR)"
 echo "variants: ${TRAIN_VARIANTS[*]} | seeds: ${SEEDS[*]} | MAX_STEPS=$MAX_STEPS | partition $GPU_PARTITION"

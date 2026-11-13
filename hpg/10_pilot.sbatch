@@ -15,12 +15,21 @@ for c in "${SLURM_SUBMIT_DIR:-.}/hpg/config.sh" "${SLURM_SUBMIT_DIR:-.}/config.s
 done
 declare -F hpg_setup >/dev/null || { echo "hpg/config.sh not found from ${SLURM_SUBMIT_DIR:-.}: cd to the LA-CDM folder and resubmit" >&2; exit 1; }
 hpg_setup
-PV=(A C); V=${PV[$SLURM_ARRAY_TASK_ID]}
+read -r -a PV <<< "${PILOT_VARIANTS:-A C}"; V=${PV[$SLURM_ARRAY_TASK_ID]}
 preflight "$V"
+# Experiments that select checkpoints by validation (r3: load_best_model_at_end=true) cannot run with
+# evaluation off, so their pilot runs 20 steps with validation + a checkpoint every 10 steps. This also
+# exercises best-checkpoint loading, selection.json and the collapse guard. Others: 30 steps, no eval.
+case " $(all_overrides "$V") " in
+  *" training.load_best_model_at_end=true "*)
+    NSTEPS=20; PILOT_ARGS="training.max_train_steps=20 training.eval_steps=10 training.save_steps=10" ;;
+  *)
+    NSTEPS=30; PILOT_ARGS="training.max_train_steps=30 training.eval_strategy=no training.save_strategy=no" ;;
+esac
+rm -rf "outputs/pilot_${V}_${EXP_TAG}"   # a pilot never resumes
 START=$(date +%s)
 python -m accelerate.commands.launch --num_processes 1 -m src.train \
-  model=llama31_8b model.model_name="$MODEL_PATH" $(variant_overrides "$V") \
-  training.max_train_steps=30 training.eval_strategy=no training.save_strategy=no \
+  model=llama31_8b model.model_name="$MODEL_PATH" $(all_overrides "$V") $PILOT_ARGS \
   training.seed="${SEEDS[0]}" experiment.name="pilot_${V}_${EXP_TAG}" wandb.mode="$WANDB_MODE" \
   hydra.run.dir="outputs/pilot_${V}_${EXP_TAG}"
-echo "[pilot $V] 30 steps took $(( $(date +%s) - START )) s including model + vLLM load"
+echo "[pilot $V] $NSTEPS steps took $(( $(date +%s) - START )) s including model + vLLM load"

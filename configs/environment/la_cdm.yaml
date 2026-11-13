@@ -4,3 +4,4 @@ generate_hypothesis: true
 generate_confidence_calibration: true
 max_length: 4096
 max_steps: 13
+lenient_parsing: false   # true = round-3 parser (bold labels, missing Thought:, "Name (ABBR)")

@@ -140,6 +140,7 @@ def prepare_environment(cfg: DictConfig) -> Environment:
         hypothesis_prompt_template=hypothesis_prompt_template,
         generate_confidence_calibration=cfg.environment.generate_confidence_calibration,
         seed=cfg.training.seed,
+        lenient_parsing=cfg.environment.get("lenient_parsing", False),
     )
 
 
@@ -211,6 +212,7 @@ def configure_grpo(cfg: DictConfig, eval_only: bool = False) -> GRPOConfig:
             save_total_limit=cfg.training.save_total_limit,
             load_best_model_at_end=cfg.training.load_best_model_at_end,
             metric_for_best_model=cfg.training.metric_for_best_model,
+            greater_is_better=cfg.training.get("greater_is_better", None),  # null: inferred from the name
             log_completions=cfg.training.log_completions,
             eval_strategy=cfg.training.eval_strategy,
             eval_steps=cfg.training.eval_steps,

@@ -26,12 +26,15 @@ fi
 read -r V SD RUN <<< "$(job_for_index "$SLURM_ARRAY_TASK_ID")"
 preflight "$V"
 OUT="outputs/$RUN"
+if [ -f "$OUT/DONE" ]; then
+  echo "[train] $RUN already finished ($OUT/DONE exists; delete it to retrain). Nothing to do."; exit 0
+fi
 RESUME=null
 LAST=$(ls -d "$OUT"/checkpoint-* 2>/dev/null | sort -t- -k2 -n | tail -1 || true)
 if [ -n "$LAST" ]; then RESUME="$LAST"; echo "[train] resuming $RUN from $LAST"; fi
-echo "[train] run=$RUN variant=$V seed=$SD max_steps=$MAX_STEPS overrides: $(variant_overrides "$V")"
+echo "[train] run=$RUN variant=$V seed=$SD max_steps=$MAX_STEPS overrides: $(all_overrides "$V")"
 python -m accelerate.commands.launch --num_processes 1 -m src.train \
-  model=llama31_8b model.model_name="$MODEL_PATH" $(variant_overrides "$V") \
+  model=llama31_8b model.model_name="$MODEL_PATH" $(all_overrides "$V") \
   training.seed="$SD" training.max_train_steps="$MAX_STEPS" training.resume_from_checkpoint="$RESUME" \
   experiment.name="$RUN" wandb.mode="$WANDB_MODE" \
   hydra.run.dir="$OUT"

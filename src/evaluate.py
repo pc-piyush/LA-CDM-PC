@@ -28,8 +28,10 @@ def main(cfg: DictConfig):
     os.makedirs(output_dir, exist_ok=True)
     cfg.training.output_dir = output_dir
 
-    # Data, environment, rewards
-    test_dataset = prepare_dataset(cfg, "test")
+    # Data, environment, rewards. evaluation.split=val scores a checkpoint on validation (for
+    # checkpoint selection); the default test split is for the final numbers only.
+    split = cfg.evaluation.get("split", "test")
+    test_dataset = prepare_dataset(cfg, split)
     environment = prepare_environment(cfg)
     reward_functions = prepare_reward_functions(cfg)
     conf_cal_reward_func = prepare_conf_cal_reward_func(cfg)

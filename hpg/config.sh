@@ -45,10 +45,18 @@ export EVAL_TIME="${EVAL_TIME:-04:00:00}"
 export HPG_EXP="${HPG_EXP:-neg}"
 _EXP_FILE="$(dirname "${BASH_SOURCE[0]}")/exp_${HPG_EXP}.sh"
 if [ ! -f "$_EXP_FILE" ]; then echo "no experiment file $_EXP_FILE" >&2; return 1 2>/dev/null || exit 1; fi
+# Experiment-scoped settings come only from the experiment file, never from an earlier export.
+unset EXP_OVERRIDES ARTIFACTS_TAG EXP_REF
 # shellcheck disable=SC1090
 source "$_EXP_FILE"
-export EXP_TAG PARAMS MAX_STEPS
-export THRESHOLD_ARTIFACTS_DIR="artifacts/threshold_${EXP_TAG}"
+# ARTIFACTS_TAG lets an experiment reuse another's reward files (round 3 reads artifacts/threshold_neg).
+# EXP_OVERRIDES (from the experiment file) and EXTRA_OVERRIDES (from the environment, e.g. for a
+# one-off evaluation) are Hydra overrides added to every train / eval / pilot command.
+ARTIFACTS_TAG="${ARTIFACTS_TAG:-$EXP_TAG}"
+EXP_OVERRIDES="${EXP_OVERRIDES:-}"
+export EXTRA_OVERRIDES="${EXTRA_OVERRIDES:-}"
+export EXP_TAG PARAMS MAX_STEPS ARTIFACTS_TAG EXP_OVERRIDES
+export THRESHOLD_ARTIFACTS_DIR="artifacts/threshold_${ARTIFACTS_TAG}"
 export WANDB_MODE="${WANDB_MODE:-offline}"    # online | offline | disabled
 
 # Optional: an already-trained LA-CDM adapter to evaluate as an extra reference ("A_fullref").
@@ -60,12 +68,19 @@ variant_overrides() {
   # Hydra overrides for a variant name
   case "$1" in
     A)      echo "reward_function=defaults training.scale_rewards=true" ;;
+    A_fix)  echo "reward_function=defaults_fix training.scale_rewards=true" ;;
     B)      echo "reward_function=threshold_B training.scale_rewards=true" ;;
     B_cost) echo "reward_function=threshold_B_cost training.scale_rewards=true" ;;
     C)      echo "reward_function=threshold_C training.scale_rewards=false" ;;
     D)      echo "reward_function=threshold_D training.scale_rewards=false" ;;
+    B_miss) echo "reward_function=threshold_B_miss training.scale_rewards=false" ;;
     *)      echo "unknown variant $1" >&2; return 1 ;;
   esac
+}
+
+all_overrides() {
+  # variant overrides + experiment-wide overrides + one-off overrides
+  echo "$(variant_overrides "$1") $EXP_OVERRIDES $EXTRA_OVERRIDES"
 }
 
 n_jobs() { echo $(( ${#TRAIN_VARIANTS[@]} * ${#SEEDS[@]} )); }
@@ -104,7 +119,7 @@ preflight() {
   for f in data/train.csv data/val.csv data/test.csv data/lab_test_mapping.csv; do
     [ -f "$f" ] || { echo "[preflight] missing $f (run hpg/01_prepare_data.sbatch)" >&2; ok=0; }
   done
-  if [ "$v" != A ]; then
+  if [ "$v" != A ] && [ "$v" != A_fix ]; then
     for f in state_model.joblib thresholds.psv severity.psv; do
       [ -f "$THRESHOLD_ARTIFACTS_DIR/$f" ] || { echo "[preflight] missing $THRESHOLD_ARTIFACTS_DIR/$f (run hpg/02_reward_prep.sbatch for experiment $HPG_EXP first)" >&2; ok=0; }
     done

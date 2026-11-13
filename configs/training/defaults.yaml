@@ -8,11 +8,20 @@ save_strategy: "steps"
 save_steps: 100
 save_total_limit: 5
 load_best_model_at_end: false
-metric_for_best_model: loss
+metric_for_best_model: loss      # round 3: all/macro_f1 (validation macro-F1, undiagnosed = wrong)
+greater_is_better: null          # null = inferred (true unless the metric name ends in "loss")
 log_completions: true
-eval_strategy: "steps"
+eval_strategy: "steps"           # validation split, every eval_steps
 eval_steps: 100
 eval_on_start: false
+
+# Stop a run whose validation none_fraction stays above max_none_fraction for `patience`
+# consecutive evaluations (writes COLLAPSED.json in the run folder). Off by default.
+collapse_guard:
+  enabled: false
+  max_none_fraction: 0.5
+  patience: 2
+  stop: true
 
 # Training hyperparameters
 learning_rate: 1e-5

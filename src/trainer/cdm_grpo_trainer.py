@@ -51,7 +51,7 @@ from trl.trainer.utils import pad, selective_log_softmax
 from trl.data_utils import maybe_apply_chat_template, is_conversational, apply_chat_template
 from src.utils.metrics import calculate_classification_metrics
 from src.trainer.loss_scheduler import LossScheduler
-from src.environment.environment import EnvironmentOutput
+from src.environment.environment import EnvironmentOutput, END_REASONS
 
 from transformers.integrations.deepspeed import is_deepspeed_zero3_enabled
 
@@ -368,6 +368,7 @@ class CDMGRPOTrainer(GRPOTrainer):
         self.eval_labels = []
         self.eval_provided_tests = []
         self.eval_patient_ids = []
+        self.eval_episode_info = []   # per eval patient: end_reason, n_turns, n_lenient
         self.test_costs_usd = test_costs_usd
         # Threshold-reward extension: divide DA advantages by the group std (standard GRPO) or not
         # (Dr. GRPO-style), and optionally dump per-patient eval trajectories as JSONL.
@@ -441,7 +442,17 @@ class CDMGRPOTrainer(GRPOTrainer):
                 self.train_preds.extend(kw["diagnosis"] for kw in env_output.reward_function_kwargs)
                 self.train_labels.extend(kw["condition"] for kw in inputs)
                 self.train_ece_triplets.extend(env_output.ece_calc_triplets)
+                # Per-step episode diagnostics (fractions over this patient's rollouts)
+                kws = env_output.reward_function_kwargs
+                for reason in END_REASONS:
+                    self._metrics[f"episodes/end_{reason}"].append(
+                        sum(kw.get("end_reason") == reason for kw in kws) / len(kws))
+                self._metrics["episodes/lenient_rescued"].append(
+                    sum(kw.get("n_lenient", 0) > 0 for kw in kws) / len(kws))
             else:
+                self.eval_episode_info.extend(
+                    {k: kw.get(k) for k in ("end_reason", "n_turns", "n_lenient")}
+                    for kw in env_output.reward_function_kwargs)
                 self.eval_preds.extend(kw["diagnosis"] for kw in env_output.reward_function_kwargs)
                 self.eval_labels.extend(kw["condition"] for kw in inputs)
                 self.eval_ece_triplets.extend(env_output.ece_calc_triplets)
@@ -1073,6 +1084,68 @@ class CDMGRPOTrainer(GRPOTrainer):
             if is_peft_model(unwrapped_model):
                 unwrapped_model.unmerge_adapter()
     
+    def evaluation_loop(self, dataloader, description, prediction_loss_only=None, ignore_keys=None,
+                        metric_key_prefix="eval"):
+        """Run the standard loop, then add episode-level metrics to the returned metrics.
+
+        These used to be added only inside ``log()``, so they were logged but missing from the dict
+        that ``evaluate()`` returns. Adding them here makes them visible to ``metric_for_best_model``
+        (validation-based checkpoint selection), to callbacks' ``on_evaluate`` (collapse guard) and
+        to ``test_metrics.json``.
+        """
+        output = super().evaluation_loop(
+            dataloader, description, prediction_loss_only=prediction_loss_only,
+            ignore_keys=ignore_keys, metric_key_prefix=metric_key_prefix,
+        )
+        output.metrics.update(self._episode_eval_metrics(metric_key_prefix))
+        return output
+
+    def _episode_eval_metrics(self, prefix: str) -> dict[str, float]:
+        """Classification, cost and end-reason metrics over the buffered eval episodes; clears the buffers."""
+        out = {}
+        if self.eval_preds:
+            cls = calculate_classification_metrics(
+                predictions=self.eval_preds,
+                labels=self.eval_labels,
+                ece_triplets=self.eval_ece_triplets,
+            )
+            for k, v in cls.items():
+                out[f"{prefix}_{k}"] = v
+
+        if self.eval_provided_tests and self.test_costs_usd:
+            n = len(self.eval_provided_tests)
+            total_cost = sum(
+                sum(self.test_costs_usd.get(t.lower(), 0) for t in tests)
+                for tests in self.eval_provided_tests
+            )
+            out[f"{prefix}_avg_diagnostic_cost"] = total_cost / n
+            out[f"{prefix}_avg_num_tests"] = sum(len(t) for t in self.eval_provided_tests) / n
+
+        if self.eval_episode_info:
+            n = len(self.eval_episode_info)
+            for reason in END_REASONS:
+                out[f"{prefix}_end_{reason}"] = sum(e["end_reason"] == reason for e in self.eval_episode_info) / n
+            out[f"{prefix}_lenient_rescued"] = sum((e["n_lenient"] or 0) > 0 for e in self.eval_episode_info) / n
+
+        if self.trajectory_dump_path and self.accelerator.is_main_process:
+            import json, os
+            os.makedirs(os.path.dirname(self.trajectory_dump_path) or ".", exist_ok=True)
+            info = self.eval_episode_info or [{}] * len(self.eval_preds)
+            with open(self.trajectory_dump_path, "w") as f:
+                for pid, y, dx, tests, ep in zip(self.eval_patient_ids, self.eval_labels,
+                                                 self.eval_preds, self.eval_provided_tests, info):
+                    f.write(json.dumps({"patient_id": pid, "condition": y, "diagnosis": dx,
+                                        "provided_tests": tests, **ep}) + "\n")
+
+        # clear eval buffers
+        self.eval_patient_ids.clear()
+        self.eval_preds.clear()
+        self.eval_labels.clear()
+        self.eval_ece_triplets.clear()
+        self.eval_provided_tests.clear()
+        self.eval_episode_info.clear()
+        return out
+
     def log(self, logs: dict[str, float], start_time=None):
         # — existing RL‐style averaging —
         metrics = {k: sum(v)/len(v) for k, v in self._metrics.items()}
@@ -1082,43 +1155,8 @@ class CDMGRPOTrainer(GRPOTrainer):
         if is_eval:
             metrics = {f"eval_{k}": v for k, v in metrics.items()}
 
-        # merge
+        # merge (episode-level eval metrics are already in `logs`: see evaluation_loop)
         logs = {**logs, **metrics}
-
-        if is_eval:
-            # — every evaluation run —
-            cls = calculate_classification_metrics(
-                predictions=self.eval_preds,
-                labels=self.eval_labels,
-                ece_triplets=self.eval_ece_triplets,
-            )
-            for k, v in cls.items():
-                logs[f"eval_{k}"] = v
-
-            if self.eval_provided_tests and self.test_costs_usd:
-                n = len(self.eval_provided_tests)
-                total_cost = sum(
-                    sum(self.test_costs_usd.get(t.lower(), 0) for t in tests)
-                    for tests in self.eval_provided_tests
-                )
-                logs["eval_avg_diagnostic_cost"] = total_cost / n
-                logs["eval_avg_num_tests"] = sum(len(t) for t in self.eval_provided_tests) / n
-
-            if self.trajectory_dump_path and self.accelerator.is_main_process:
-                import json, os
-                os.makedirs(os.path.dirname(self.trajectory_dump_path) or ".", exist_ok=True)
-                with open(self.trajectory_dump_path, "w") as f:
-                    for pid, y, dx, tests in zip(self.eval_patient_ids, self.eval_labels,
-                                                 self.eval_preds, self.eval_provided_tests):
-                        f.write(json.dumps({"patient_id": pid, "condition": y, "diagnosis": dx,
-                                            "provided_tests": tests}) + "\n")
-
-            # clear eval buffers
-            self.eval_patient_ids.clear()
-            self.eval_preds.clear()
-            self.eval_labels.clear()
-            self.eval_ece_triplets.clear()
-            self.eval_provided_tests.clear()
 
         # Safely check for end-of-epoch (epoch can be None during test runs)
         epoch_val = self.state.epoch

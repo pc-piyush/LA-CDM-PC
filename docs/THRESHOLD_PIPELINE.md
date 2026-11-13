@@ -272,6 +272,7 @@ in `artifacts/threshold_<tag>/`, so two experiments never overwrite each other. 
 | --- | --- | --- | --- | --- |
 | `neg` | negation-aware (`params.yaml`) | A, B, C, D | 269–272 | main result |
 | `orig` | round 1, no negation (`params_orig.yaml`, `negation: false`) | C, D | 269–272 | C and D before vs after the fix |
+| `r3` | negation-aware (reuses `threshold_neg`) | A, A_fix, B, D | 269–272 | fixed baseline (see Round 3 below) |
 
 A and B don't use severity, so they run only under `neg` and serve as the shared baseline.
 
@@ -280,6 +281,63 @@ Compare everything in one table, using the corrected severity labels for the "mi
 HPG_EXP=neg ANALYZE_TAGS="neg orig" sbatch --account=<group> hpg/40_analyze.sbatch
 # -> artifacts/threshold_neg/eval_compare/results.psv  (variants A_neg, B_neg, C_neg, D_neg, C_orig, D_orig)
 ```
+
+### Round 3 (`r3`): does the threshold reward still help against a fixed baseline?
+
+Rounds 1–2 compared against an A that was probably handicapped by two problems (issues 31–32,
+identified in a classmate's fork, `github.com/OmerKahveci03/LA-CDM-FORK`; the code here is our own).
+Round 3 retrains with both fixed. Every r3 run uses:
+
+- the lenient action parser (`environment.lenient_parsing=true`);
+- validation every 100 steps, with the adapter chosen by **validation** macro-F1
+  (`training.metric_for_best_model=all/macro_f1`, `load_best_model_at_end=true`). The chosen adapter is
+  `outputs/<run>/`; the last step's is `outputs/<run>/checkpoint-900`; `outputs/<run>/selection.json`
+  records the chosen checkpoint and the validation curve;
+- the collapse guard (`training.collapse_guard.enabled=true`): if validation `none_fraction` stays
+  above 0.5 for 2 evaluations in a row, the run stops and writes `COLLAPSED.json`.
+
+| Variant | Reward |
+| --- | --- |
+| A | LA-CDM's reward (paper) |
+| A_fix | A, but an episode with no diagnosis pays no test cost (`charge_invalid: false`) |
+| B | threshold test reward |
+| D | B + severity-weighted misses (negation-aware rules) + shaping |
+| B_miss (optional) | B with a flat −0.75 miss penalty, unscaled: tests whether C_orig's edge came from a larger uniform miss penalty |
+
+The deciding comparison is B and D vs **A_fix** (the analysis reference for r3). A vs A_fix shows how
+much the cost-on-failure fix alone matters.
+
+```bash
+# r3 reuses the neg reward files (artifacts/threshold_neg), so start at training
+bash hpg/submit_all.sh --exp r3 --from train        # 16 runs -> eval -> analyze (+ s06 stats)
+# tables: artifacts/threshold_neg/eval_r3/{results,per_run,by_severity,seeds,variants,tests}.psv
+```
+
+**Quick win, no retraining: the round-2 step-600 checkpoints.** Exploratory only: step 600 was chosen
+from another project's run, not by our own validation, so report it as such.
+```bash
+HPG_EXP=neg  EVAL_CKPT=checkpoint-600 sbatch --account=cai6734 --partition=hpg-b200 --time=04:00:00 --array=0-15 hpg/30_eval.sbatch
+HPG_EXP=orig EVAL_CKPT=checkpoint-600 sbatch --account=cai6734 --partition=hpg-b200 --time=04:00:00 --array=0-7  hpg/30_eval.sbatch
+# after both finish:
+HPG_EXP=neg ANALYZE_TAGS="neg orig" ANALYZE_LABEL=checkpoint-600 sbatch --account=cai6734 hpg/40_analyze.sbatch
+# -> artifacts/threshold_neg/eval_compare_checkpoint-600/
+```
+These use the round-2 (strict) parser, so they compare like with like against the round-2 step-900
+numbers. Add `EXTRA_OVERRIDES="environment.lenient_parsing=true" EVAL_LABEL=ck600_lenient` to see how
+much the parser alone changes A at evaluation time. `EVAL_SPLIT=val` scores a checkpoint on validation
+instead (to choose among the kept checkpoints 500–900 without touching test).
+
+**Statistics** (`scripts/threshold/s06_stats.py`, run by `40_analyze.sbatch` after s05):
+- exact McNemar test on per-patient correctness for each seed both variants ran;
+- paired permutation tests over patients (10,000; seeds pooled) for the accuracy and macro-F1
+  differences;
+- Fisher's exact test on collapse counts (`COMPARE="B_r3+D_r3:A_r3"` joins variants);
+- Holm correction within each test family, Wilson 95% intervals for accuracy;
+- `seeds.psv`: every run, including collapsed ones (accuracy, macro-F1, none_fraction, end reasons,
+  share of patients the lenient parser rescued).
+
+Collapsed runs are kept in the tests by default (collapse is an outcome of the method);
+`--exclude_collapsed` gives the sensitivity analysis.
 
 ### Step 5: Results
 
@@ -356,6 +414,11 @@ A included.
 | 28 | Harm ratios and severity rules are judgment calls | Results depend on them | Marked `REVIEW`; ×0.5 / ×1 / ×2 grid; clinician review recommended | open (decision) |
 | 29 | A joblib-pickled scikit-learn model may not load under another version | Reward fails to load at training time | The state model is fitted in the training environment (`02_reward_prep.sbatch`) | done |
 | 30 | Round 1: the severity proxy flagged 65% of test patients as level 1. Imaging rules matched negated or hypothetical findings ("no perforation or abscess", "evaluate for perforation"), and two patterns ("pericholecystic fluid", "peripancreatic fluid") are common in uncomplicated disease | "Missed severe" was close to the overall miss rate; C and D trained with a near-uniform 1.5× miss penalty | Negation-aware matching (clause-scoped pre- and post-negation, hypothetical cues, indication sections dropped); the two broad patterns narrowed; `severity.psv` records the evidence snippet for each imaging flag | fixed; C and D need retraining |
+| 31 | Llama 3 writes `**Action:**` in bold, often skips `Thought:`, and asks for "Complete Blood Count (CBC)"; LA-CDM's strict parser rejects all three | Episodes end with no diagnosis; A is handicapped | `environment.lenient_parsing`: markup, missing `Thought:`, label case and a bracketed abbreviation or expansion are accepted, but only names on the test / disease lists (no bare abbreviations or synonyms). `n_lenient` counts rescued turns. Default off (rounds 1–2 unchanged). Credit: issue identified in `OmerKahveci03/LA-CDM-FORK` | r3 |
+| 32 | LA-CDM charges test cost to failed episodes | If every rollout fails, the one that failed before ordering any test scores best: GRPO teaches failing early (the A collapse) | `TestCostReward(charge_invalid=false)` in variant A_fix. Same credit | r3 |
+| 33 | Eval classification metrics were added only in `log()` | Logged, but missing from what `evaluate()` returns, so `metric_for_best_model` could not use them and `test_metrics.json` lacked them | Computed in `evaluation_loop` | done (all runs) |
+| 34 | No checkpoint selection; collapsed runs train to the end | Last-step adapters only; GPU time spent on dead runs | Validation macro-F1 selection, collapse guard, `selection.json`; per-episode `end_reason` (diagnosis / format_error / max_steps / max_length) in logs and dumps | r3 |
+| 35 | r3 shares `artifacts/threshold_neg` with `neg` | Analysis or reward prep could overwrite `neg` files | r3 tables go to `eval_r3/`; `submit_all.sh` refuses `--from prep` for an experiment that reuses another's artifacts | done |
 
 ---
 

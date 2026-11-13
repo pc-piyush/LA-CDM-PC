@@ -18,3 +18,4 @@ test_costs_usd:
   liver function panel: 413
   urinalysis: 50
   electrolyte panel: 134
+split: test              # test | val (val: score a checkpoint for selection)

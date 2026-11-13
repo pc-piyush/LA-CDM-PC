@@ -4,6 +4,78 @@ from dataclasses import dataclass, field
 from trl.data_utils import maybe_apply_chat_template
 
 
+# Episode end reasons (recorded per trajectory; see Trajectory.end_reason).
+END_DIAGNOSIS = "diagnosis"        # gave a valid diagnosis
+END_FORMAT = "format_error"        # completion could not be parsed into Action / Action Input
+END_MAX_STEPS = "max_steps"        # ran out of turns
+END_MAX_LENGTH = "max_length"      # trajectory exceeded environment.max_length tokens
+END_REASONS = (END_DIAGNOSIS, END_FORMAT, END_MAX_STEPS, END_MAX_LENGTH)
+
+_STRICT_PATTERN = r"Thought: (.*)\n{1,2}Action: (.*)\n{1,2}Action Input: (.*)"
+_MARKUP = re.compile(r"\*+|__+|`+")
+_LABEL_PREFIX = r"^[ \t>#\-]*"     # optional markdown list / heading / quote prefix at line start
+_ACTION_RE = re.compile(_LABEL_PREFIX + r"action[ \t]*:[ \t]*(.*)$", re.IGNORECASE | re.MULTILINE)
+_INPUT_RE = re.compile(_LABEL_PREFIX + r"action[ \t]+input[ \t]*:[ \t]*(.*)$", re.IGNORECASE | re.MULTILINE)
+
+
+def _value_after(match: re.Match, text: str) -> str:
+    """Value of a 'Label: value' line; if the label stands alone, the next non-empty line."""
+    value = match.group(1).strip()
+    if value:
+        return value
+    for line in text[match.end():].splitlines():
+        if line.strip():
+            return line.strip()
+    return ""
+
+
+def parse_action_lenient(text: str) -> tuple[str, str] | None:
+    """Parse Action / Action Input, tolerating the formatting Llama 3 tends to produce.
+
+    Accepts bold or code markup around labels or values (``**Action:** Test``), a missing
+    ``Thought:`` line, a markdown list/heading prefix, any letter case in the labels, and a value
+    on the line after its label. Returns the raw (cleaned) action and action-input strings, or
+    ``None`` when no ``Action:`` followed by an ``Action Input:`` is found.
+    """
+    clean = _MARKUP.sub("", text)
+    act = _ACTION_RE.search(clean)
+    if act is None:
+        return None
+    rest = clean[act.end():]
+    inp = _INPUT_RE.search(rest)
+    if inp is None:
+        return None
+    return _value_after(act, clean), _value_after(inp, rest)
+
+
+def clean_value(value: str) -> str:
+    """Lower-case a parsed value and drop surrounding quotes, brackets and trailing punctuation."""
+    v = _MARKUP.sub("", value).strip()
+    v = v.strip("\"'“”‘’").strip()
+    v = re.sub(r"[.,;:!]+$", "", v).strip()
+    m = re.fullmatch(r"\[(.*)\]", v)
+    if m:
+        v = m.group(1).strip()
+    return re.sub(r"\s+", " ", v).lower()
+
+
+def match_listed_name(value: str, names_lower: list[str]) -> str | None:
+    """Match a cleaned value to a listed name, allowing one bracketed abbreviation or expansion.
+
+    ``complete blood count (cbc)`` and ``cbc (complete blood count)`` both map to
+    ``complete blood count``. Only names on the list are ever returned: a bare abbreviation
+    (``cbc``) or a synonym is not mapped.
+    """
+    if value in names_lower:
+        return value
+    m = re.fullmatch(r"(.+?)\s*\((.+)\)", value)
+    if m:
+        for cand in (m.group(1).strip(), m.group(2).strip()):
+            if cand in names_lower:
+                return cand
+    return None
+
+
 @dataclass
 class EnvironmentOutput:
     """Typed container for the outputs of ``Environment.run()``."""
@@ -27,7 +99,8 @@ class Trajectory:
     hypotheses, confidence scores, and the final diagnosis.
     """
 
-    def __init__(self, text: str, test_results: dict[str, str], patient_history: str) -> None:
+    def __init__(self, text: str, test_results: dict[str, str], patient_history: str, lenient: bool = False) -> None:
+        self.lenient: bool = lenient
         self.text: str = text
         self.output = None  # latest vLLM RequestOutput
         self.token_mask: list[bool] = []
@@ -47,6 +120,17 @@ class Trajectory:
         self.hypothesis_prompt: list[str] = []
         self.confidence: list[float | None] = []
         self.error: bool = False
+        # Diagnostics (round 3): why the episode ended, how many decision turns it took, and how
+        # many turns the lenient parser accepted that the strict LA-CDM parser would have rejected.
+        self.end_reason: str | None = None
+        self.n_turns: int = 0
+        self.n_lenient: int = 0
+
+    def _is_diagnosis_action(self, text: str) -> bool:
+        if not self.lenient:
+            return bool(re.search(r"action:\s*diagnosis", text, flags=re.IGNORECASE))
+        parsed = parse_action_lenient(text)
+        return parsed is not None and clean_value(parsed[0]) == "diagnosis"
 
     def update_output(self, output, tokenizer) -> None:
         self.output = output
@@ -59,7 +143,7 @@ class Trajectory:
         # trailing eos token (the eos marks the end of the whole dialogue), but
         # for test actions we remove it so that the environment can continue
         # appending text.
-        is_diagnosis_action = bool(re.search(r"action:\s*diagnosis", completion_text_raw, flags=re.IGNORECASE))
+        is_diagnosis_action = self._is_diagnosis_action(completion_text_raw)
 
         # Optionally strip eos for non-diagnosis actions
         if (
@@ -106,9 +190,10 @@ class Trajectory:
             self.requested_tests.append(test)
         return test_result
 
-    def complete(self, invalid: bool = False) -> None:
+    def complete(self, invalid: bool = False, reason: str = END_DIAGNOSIS) -> None:
         self.completed = True
         self.invalid = invalid
+        self.end_reason = reason
 
 
 class Environment:
@@ -130,7 +215,10 @@ class Environment:
         hypothesis_prompt_template: str | None = None,
         generate_confidence_calibration: bool = False,
         seed: int = 42,
+        lenient_parsing: bool = False,
     ) -> None:
+        # lenient_parsing=False reproduces LA-CDM's strict parser exactly (rounds 1-2).
+        self.lenient_parsing = lenient_parsing
         self.prompt_template = prompt_template
         self.generate_hypothesis = generate_hypothesis
         self.hypothesis_prompt_template = hypothesis_prompt_template
@@ -183,15 +271,44 @@ class Environment:
         #    expect the model to generate the "Observation:" keyword – that will
         #    be appended by the environment itself. Therefore a single pattern
         #    suffices for both Test and Diagnosis actions.
-        pattern = r"Thought: (.*)\n{1,2}Action: (.*)\n{1,2}Action Input: (.*)"
-
-        match = re.search(pattern, trajectory.last_completion)
+        match = re.search(_STRICT_PATTERN, trajectory.last_completion)
         if match:
             _, action, action_input = match.groups()
             return True, action.lower(), action_input.lower()
-        
+
         return False, None, None
-      
+
+    def _strict_accepts(self, text: str) -> bool:
+        """Would LA-CDM's strict parser have produced a valid action with an exact listed name?"""
+        match = re.search(_STRICT_PATTERN, text)
+        if not match:
+            return False
+        _, action, action_input = (g.lower() for g in match.groups())
+        if action == "test":
+            return action_input in [t.lower() for t in self.test_list]
+        if action == "diagnosis":
+            return action_input in [d.lower() for d in self.disease_list]
+        return False
+
+    def _parse_lenient(self, trajectory: Trajectory) -> tuple[bool, str | None, str | None]:
+        """Lenient counterpart of ``parse_actions_and_check_validity``.
+
+        Returns canonical lower-case names: a test or disease from the configured lists when the
+        value matches one (allowing a bracketed abbreviation), otherwise the cleaned value, which
+        then gets LA-CDM's usual "unknown test / diagnosis" error observation.
+        """
+        if len(trajectory.token_mask) > self.max_length:
+            return False, None, None
+        parsed = parse_action_lenient(trajectory.last_completion)
+        if parsed is None:
+            return False, None, None
+        action, action_input = clean_value(parsed[0]), clean_value(parsed[1])
+        if action == "test":
+            action_input = match_listed_name(action_input, [t.lower() for t in self.test_list]) or action_input
+        elif action == "diagnosis":
+            action_input = match_listed_name(action_input, [d.lower() for d in self.disease_list]) or action_input
+        return True, action, action_input
+
     def run(self, prompts_text: list[str], inputs: list[dict], model, sampling_params, processing_class) -> EnvironmentOutput:
         """Run multi-turn episodes for a GRPO group (multiple rollouts of the same patient).
 
@@ -207,7 +324,8 @@ class Environment:
             HA SFT/conf-cal tensors, and per-trajectory hypothesis/confidence data.
         """
         # Initialize trajectories
-        trajectories = [Trajectory(prompt, input['test_results'], input['patient_history']) for prompt, input in zip(prompts_text, inputs)]
+        trajectories = [Trajectory(prompt, input['test_results'], input['patient_history'], lenient=self.lenient_parsing)
+                        for prompt, input in zip(prompts_text, inputs)]
         # clear ha_prompt_ids
         self.ha_prompt_ids.clear()
 
@@ -309,15 +427,30 @@ class Environment:
         """
         # Check if too many steps
         if step > self.max_steps:
-            trajectory.complete(invalid=True)
+            trajectory.complete(invalid=True, reason=END_MAX_STEPS)
             return
-        
+        trajectory.n_turns += 1
+
+        # A completion that already overflows the length budget (checked first by both parsers).
+        if len(trajectory.token_mask) > self.max_length:
+            trajectory.complete(invalid=True, reason=END_MAX_LENGTH)
+            return
+
         # 1. Check if the last completion was valid. Yes -> Get action and action input (in lower case). No -> set invalid flag and end.
-        valid, action, action_input = self.parse_actions_and_check_validity(trajectory)
-        
+        if self.lenient_parsing:
+            valid, action, action_input = self._parse_lenient(trajectory)
+        else:
+            valid, action, action_input = self.parse_actions_and_check_validity(trajectory)
+
         if not valid:
-            trajectory.complete(invalid=True)
+            trajectory.complete(invalid=True, reason=END_FORMAT)
             return
+
+        if self.lenient_parsing and not self._strict_accepts(trajectory.last_completion) and (
+            (action == "test" and action_input in [t.lower() for t in self.test_list])
+            or (action == "diagnosis" and action_input in [d.lower() for d in self.disease_list])
+        ):
+            trajectory.n_lenient += 1
     
         # 2. If the action is unknown, add response asking for repeat.
         if action not in [action.lower() for action in self.possible_actions]:
@@ -348,7 +481,7 @@ class Environment:
         # 6. Check length of new text. If too long, set invalid flag.  
         observation_token_length = len(tokenizer.encode(observation)) if observation else 0
         if len(trajectory.token_mask) + observation_token_length > self.max_length:
-            trajectory.complete(invalid=True)
+            trajectory.complete(invalid=True, reason=END_MAX_LENGTH)
             return
 
         # 7. Add the observation to the trajectory.
@@ -437,7 +570,10 @@ class Environment:
                 "provided_tests": trajectory.provided_tests,
                 "request_count": trajectory.request_count, 
                 "diagnosis": trajectory.diagnosis,
-                "invalid": trajectory.invalid
+                "invalid": trajectory.invalid,
+                "end_reason": trajectory.end_reason,
+                "n_turns": trajectory.n_turns,
+                "n_lenient": trajectory.n_lenient,
             }
             for trajectory in trajectories
         ]

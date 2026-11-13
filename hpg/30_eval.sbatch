@@ -22,12 +22,22 @@ if [ "$SLURM_ARRAY_TASK_ID" -ge "$(n_jobs)" ]; then
 fi
 read -r V SD RUN <<< "$(job_for_index "$SLURM_ARRAY_TASK_ID")"
 preflight "$V"
-ADAPTER="outputs/$RUN"
-if [ ! -f "$ADAPTER/adapter_config.json" ]; then echo "no adapter in $ADAPTER (training not finished?)" >&2; exit 1; fi
+# Optional (all default to the original behaviour: final adapter, test split, evaluation/<run>/):
+#   EVAL_CKPT=checkpoint-600   evaluate outputs/<run>/checkpoint-600 instead of the final adapter
+#   EVAL_SPLIT=val             score on validation (checkpoint selection) instead of test
+#   EVAL_LABEL=<name>          write to evaluation/<run>/<name>/ (default: EVAL_CKPT, plus "_val" for val)
+# e.g. the round-2 step-600 checkpoints:  HPG_EXP=neg EVAL_CKPT=checkpoint-600 sbatch ... --array=0-15 hpg/30_eval.sbatch
+EVAL_SPLIT="${EVAL_SPLIT:-test}"
+ADAPTER="outputs/$RUN${EVAL_CKPT:+/$EVAL_CKPT}"
+LABEL="${EVAL_LABEL:-${EVAL_CKPT:-}}"
+if [ "$EVAL_SPLIT" != test ]; then LABEL="${LABEL:+${LABEL}_}$EVAL_SPLIT"; fi
+EDIR="evaluation/$RUN${LABEL:+/$LABEL}"
+if [ ! -f "$ADAPTER/adapter_config.json" ]; then echo "no adapter in $ADAPTER (training not finished, or checkpoint not kept?)" >&2; exit 1; fi
+echo "[eval] run=$RUN adapter=$ADAPTER split=$EVAL_SPLIT -> $EDIR | overrides: $(all_overrides "$V")"
 python -m accelerate.commands.launch --num_processes 1 -m src.evaluate \
-  model=llama31_8b model.model_name="$MODEL_PATH" $(variant_overrides "$V") training.seed="$SD" \
+  model=llama31_8b model.model_name="$MODEL_PATH" $(all_overrides "$V") training.seed="$SD" \
   experiment.name="$RUN" wandb.mode="$WANDB_MODE" \
-  evaluation.adapter_dir="$ADAPTER" \
-  evaluation.metrics_output_file="evaluation/$RUN/test_metrics.json" \
-  evaluation.trajectory_dump_file="evaluation/$RUN/trajectories.jsonl" \
-  hydra.run.dir="evaluation/$RUN/hydra"
+  evaluation.adapter_dir="$ADAPTER" evaluation.split="$EVAL_SPLIT" \
+  evaluation.metrics_output_file="$EDIR/${EVAL_SPLIT}_metrics.json" \
+  evaluation.trajectory_dump_file="$EDIR/trajectories.jsonl" \
+  hydra.run.dir="$EDIR/hydra"
