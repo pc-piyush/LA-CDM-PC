@@ -12,4 +12,5 @@ python scripts/threshold/s01_fit_state_model.py --params "$TMP/params.yaml"
 python scripts/threshold/s02_estimate_thresholds.py --params "$TMP/params.yaml" | tail -1
 python scripts/threshold/s03_compute_severity.py --params "$TMP/params.yaml" | tail -1
 python scripts/threshold/s04_offline_replay.py --params "$TMP/params.yaml" --reward_config configs/reward_function/threshold_D.yaml
+python scripts/threshold/s08_fit_value_model.py --params "$TMP/params.yaml" | tail -3
 echo "smoke test finished: artifacts in $TMP/art"

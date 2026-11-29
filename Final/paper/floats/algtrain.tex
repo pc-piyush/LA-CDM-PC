@@ -1,0 +1,25 @@
+\begin{algorithm}[t]
+\caption{Training a DA against a frozen HA. H3a uses \texttt{mode = own}; H3c uses \texttt{mode = defer};
+the solo-DA ablation (\cref{sec-solo}) hides the HA's message from the DA.}
+\label{alg:train}
+\begin{algorithmic}[1]
+\small
+\REQUIRE frozen HA adapter $h$, new DA adapter $\theta$, reward $R$, rollouts $G=4$, \texttt{mode}
+\FOR{step $=1,\dots,T$}
+  \STATE draw a training patient $x$ (history and available results)
+  \FOR{$g=1,\dots,G$}
+    \STATE transcript $\leftarrow$ history $+$ $h$'s first hypothesis
+    \REPEAT
+      \STATE DA samples an action from $\pi_\theta(\cdot\mid\text{transcript})$
+      \IF{action is a test $t$}
+        \STATE append result of $t$; append $h$'s hypothesis and confidence
+      \ENDIF
+    \UNTIL{action is a diagnosis $d$, or the format, turn or length limit is hit}
+    \IF{\texttt{mode = defer}} \STATE $d \leftarrow$ $h$'s current hypothesis \ENDIF
+    \STATE $r_g \leftarrow R(d, \text{format}, \text{tests ordered})$
+  \ENDFOR
+  \STATE $A_g \leftarrow r_g - \tfrac1G\sum_{g'} r_{g'}$ \hfill (group-relative advantage)
+  \STATE update $\theta$ with the GRPO loss on the $G$ rollouts; $h$ is never updated
+\ENDFOR
+\end{algorithmic}
+\end{algorithm}

@@ -99,8 +99,11 @@ class Trajectory:
     hypotheses, confidence scores, and the final diagnosis.
     """
 
-    def __init__(self, text: str, test_results: dict[str, str], patient_history: str, lenient: bool = False) -> None:
+    def __init__(self, text: str, test_results: dict[str, str], patient_history: str, lenient: bool = False,
+                 patient_id: str | None = None) -> None:
         self.lenient: bool = lenient
+        self.patient_id: str | None = None if patient_id is None else str(patient_id)
+        self.test_results_original: dict[str, str] = dict(test_results)
         self.text: str = text
         self.output = None  # latest vLLM RequestOutput
         self.token_mask: list[bool] = []
@@ -125,6 +128,10 @@ class Trajectory:
         self.end_reason: str | None = None
         self.n_turns: int = 0
         self.n_lenient: int = 0
+        # State-format study: one entry per listed test request, in order, with the hypothesis agent's
+        # view before the request and after the result (when hypotheses are generated).
+        self.test_log: list[dict] = []
+        self.formatted_results: dict[str, str] = {}   # lower-case test -> result text as shown
 
     def _is_diagnosis_action(self, text: str) -> bool:
         if not self.lenient:
@@ -183,6 +190,12 @@ class Trajectory:
 
     def get_test_result(self, test: str) -> str:
         test_result = self.test_results[test]
+        self.test_log.append({
+            "test": test, "turn": self.n_turns, "available": test_result != "not available.\n",
+            "repeat": test in self.requested_tests,
+            "hyp_before": self.hypothesis[-1] if self.hypothesis else None,
+            "conf_before": self.confidence[-1] if self.confidence else None,
+        })
         self.request_count += 1
         if test not in self.provided_tests and test_result != "not available.\n":
             self.provided_tests.append(test)
@@ -216,9 +229,18 @@ class Environment:
         generate_confidence_calibration: bool = False,
         seed: int = 42,
         lenient_parsing: bool = False,
+        state_format: str = "s0",
+        state_artifacts_dir: str | None = None,
+        state_params_file: str | None = None,
     ) -> None:
         # lenient_parsing=False reproduces LA-CDM's strict parser exactly (rounds 1-2).
         self.lenient_parsing = lenient_parsing
+        # state_format="s0" shows raw test results exactly as LA-CDM does; s1-s3: src/threshold/state_format.py
+        self.state_format = state_format or "s0"
+        self.formatter = None
+        if self.state_format != "s0":
+            from src.threshold.state_format import StateFormatter
+            self.formatter = StateFormatter(self.state_format, state_artifacts_dir, state_params_file)
         self.prompt_template = prompt_template
         self.generate_hypothesis = generate_hypothesis
         self.hypothesis_prompt_template = hypothesis_prompt_template
@@ -245,6 +267,9 @@ class Environment:
         """
         for input in inputs:
             patient_history = input['patient_history']
+            if self.formatter is not None:
+                patient_history += self.formatter.initial_note(
+                    input.get('patient_id'), input['patient_history'], input['test_results'])
             if self.generate_hypothesis:
                 prompt = self.prompt_template.format(patient_history=patient_history, first_hypothesis="{first_hypothesis}")
             else:
@@ -324,7 +349,8 @@ class Environment:
             HA SFT/conf-cal tensors, and per-trajectory hypothesis/confidence data.
         """
         # Initialize trajectories
-        trajectories = [Trajectory(prompt, input['test_results'], input['patient_history'], lenient=self.lenient_parsing)
+        trajectories = [Trajectory(prompt, input['test_results'], input['patient_history'], lenient=self.lenient_parsing,
+                                   patient_id=input.get('patient_id'))
                         for prompt, input in zip(prompts_text, inputs)]
         # clear ha_prompt_ids
         self.ha_prompt_ids.clear()
@@ -463,8 +489,9 @@ class Environment:
                 trajectory.error = True
             else:
                 # 4. If the action is test, add test results.
+                before = list(trajectory.provided_tests)
                 result = trajectory.get_test_result(action_input)
-                observation = "\nObservation: " + result + "\n\n---\n"
+                observation = "\nObservation: " + self.result_text(trajectory, action_input, result, before) + "\n\n---\n"
                 if result == "not available.\n":
                     trajectory.error = True
         elif action == "diagnosis":
@@ -489,6 +516,16 @@ class Environment:
             new_text = trajectory.text + observation
             trajectory.text = new_text
 
+    def result_text(self, trajectory: Trajectory, test: str, result: str, before: list[str]) -> str:
+        """Test result as shown to the agents: raw (s0) or in the configured state format."""
+        if self.formatter is None:
+            return result
+        if test not in trajectory.formatted_results:
+            trajectory.formatted_results[test] = self.formatter.observation(
+                trajectory.patient_id, trajectory.patient_history, trajectory.test_results_original,
+                test, result, before, requested=trajectory.requested_tests, test_list=self.test_list)
+        return trajectory.formatted_results[test]
+
     def _generate_hypothesis(self, trajectories: list[Trajectory], model, sampling_params, processing_class) -> list[str]:
         """Generate a hypothesis (and optional confidence) for each active trajectory."""
         hypothesis_prompts = []
@@ -496,7 +533,7 @@ class Environment:
             if trajectory.error:
                 continue
             provided_test_results_string = f"Patient History: {trajectory.patient_history}\n\n"
-            provided_test_results_string += "\n\n".join([f"{trajectory.test_results_lower_to_original[test]}: {trajectory.test_results[test]}" for test in trajectory.provided_tests])
+            provided_test_results_string += "\n\n".join([f"{trajectory.test_results_lower_to_original[test]}: {trajectory.formatted_results.get(test, trajectory.test_results[test])}" for test in trajectory.provided_tests])
             hypothesis_prompt = self.hypothesis_prompt_template.format(provided_test_results=provided_test_results_string)
             hypothesis_prompts.append({"prompt": [{"role": "user", "content": hypothesis_prompt}]})
         hypothesis_prompts_text = [maybe_apply_chat_template(example, processing_class)["prompt"] for example in hypothesis_prompts]
@@ -525,6 +562,10 @@ class Environment:
 
                 # add hypothesis to trajectory
                 trajectory.hypothesis.append(hypothesis.lower())
+                # the first hypothesis after a revealed test result is that test's "after" view
+                if trajectory.test_log and trajectory.test_log[-1]["available"] and "hyp_after" not in trajectory.test_log[-1]:
+                    trajectory.test_log[-1]["hyp_after"] = hypothesis.lower()
+                    trajectory.test_log[-1]["conf_after"] = trajectory.confidence[-1] if self.generate_confidence_calibration else None
                 trajectory.hypothesis_prompt.append(output.prompt)
 
             # format the appended text
@@ -574,6 +615,8 @@ class Environment:
                 "end_reason": trajectory.end_reason,
                 "n_turns": trajectory.n_turns,
                 "n_lenient": trajectory.n_lenient,
+                "requested_tests": trajectory.requested_tests,
+                "test_log": trajectory.test_log,
             }
             for trajectory in trajectories
         ]

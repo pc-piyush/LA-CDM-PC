@@ -368,7 +368,7 @@ class CDMGRPOTrainer(GRPOTrainer):
         self.eval_labels = []
         self.eval_provided_tests = []
         self.eval_patient_ids = []
-        self.eval_episode_info = []   # per eval patient: end_reason, n_turns, n_lenient
+        self.eval_episode_info = []   # per eval patient: end_reason, n_turns, n_lenient, requested_tests, test_log
         self.test_costs_usd = test_costs_usd
         # Threshold-reward extension: divide DA advantages by the group std (standard GRPO) or not
         # (Dr. GRPO-style), and optionally dump per-patient eval trajectories as JSONL.
@@ -451,7 +451,8 @@ class CDMGRPOTrainer(GRPOTrainer):
                     sum(kw.get("n_lenient", 0) > 0 for kw in kws) / len(kws))
             else:
                 self.eval_episode_info.extend(
-                    {k: kw.get(k) for k in ("end_reason", "n_turns", "n_lenient")}
+                    {k: kw.get(k) for k in ("end_reason", "n_turns", "n_lenient",
+                                             "requested_tests", "request_count", "test_log")}
                     for kw in env_output.reward_function_kwargs)
                 self.eval_preds.extend(kw["diagnosis"] for kw in env_output.reward_function_kwargs)
                 self.eval_labels.extend(kw["condition"] for kw in inputs)

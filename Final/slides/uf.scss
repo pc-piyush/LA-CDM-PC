@@ -1,0 +1,82 @@
+/*-- scss:defaults --*/
+$uf-blue: #0021A5;
+$uf-orange: #FA4616;
+$uf-dark: #002657;
+$uf-ink: #1F2A44;
+$uf-muted: #5B6475;
+$uf-light: #F1F2F4;
+
+$body-bg: #FFFFFF;
+$body-color: $uf-ink;
+$link-color: $uf-blue;
+$font-family-sans-serif: "Helvetica Neue", Helvetica, Arial, sans-serif;
+$presentation-font-size-root: 34px;
+$presentation-heading-font: "Helvetica Neue", Helvetica, Arial, sans-serif;
+$presentation-heading-color: $uf-blue;
+$presentation-heading-font-weight: 700;
+$presentation-h2-font-size: 1.45em;
+
+/*-- scss:rules --*/
+.reveal .slides section:not(.uf-section):not(#title-slide)::before {
+  content: ""; position: absolute; top: -18px; left: 0; width: 140px; height: 8px; background: $uf-orange; border-radius: 4px;
+}
+.reveal .slide-number { color: $uf-muted; background: transparent; font-size: 18px; }
+.reveal h2 { letter-spacing: -0.01em; margin-bottom: 0.35em; }
+.reveal p, .reveal li { line-height: 1.35; }
+.reveal .muted { color: $uf-muted; }
+.reveal .orange { color: $uf-orange; font-weight: 700; }
+.reveal .blue { color: $uf-blue; font-weight: 700; }
+.reveal .small { font-size: 0.7em; }
+.reveal .tiny { font-size: 0.55em; color: $uf-muted; }
+.reveal .center { text-align: center; }
+
+/* title + section slides */
+#title-slide { text-align: left; }
+#title-slide .title { color: $uf-blue; font-size: 1.9em; line-height: 1.15; }
+#title-slide .subtitle { color: $uf-orange; font-size: 1.0em; margin-top: .4em; }
+#title-slide .quarto-title-authors { margin-top: 1.2em; }
+.reveal section.uf-section h2 { color: white; font-size: 2.2em; }
+.reveal section.uf-section p { color: #DDE3F7; font-size: 1.05em; }
+.reveal section.uf-section .kicker { color: $uf-orange; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; font-size: .7em; }
+
+/* takeaway bar */
+.reveal .takeaway {
+  border-left: 10px solid $uf-orange; background: #FFF3EE; padding: .35em .7em; margin-top: .4em;
+  font-size: .85em; font-weight: 600; border-radius: 0 8px 8px 0;
+}
+.reveal .takeaway.blue-bar { border-left-color: $uf-blue; background: #EEF1FB; }
+
+/* stat tiles */
+.reveal .stats { display: flex; gap: 22px; margin-top: .3em; }
+.reveal .stat { flex: 1; background: $uf-light; border-radius: 14px; padding: 18px 20px; text-align: left; }
+.reveal .stat .num { font-size: 2.1em; font-weight: 800; color: $uf-blue; line-height: 1.05; }
+.reveal .stat.hl .num { color: $uf-orange; }
+.reveal .stat .lbl { font-size: .74em; color: $uf-muted; margin-top: 6px; line-height: 1.25; }
+
+/* icon cards */
+.reveal .cards { display: grid; grid-template-columns: repeat(2, 1fr); gap: 22px; margin-top: .3em; }
+.reveal .cards.three { grid-template-columns: repeat(3, 1fr); }
+.reveal .card { background: $uf-light; border-radius: 14px; padding: 24px 28px; border-top: 6px solid $uf-blue; }
+.reveal .card.o { border-top-color: $uf-orange; }
+.reveal .card .h { font-weight: 700; color: $uf-dark; font-size: 1.0em; }
+.reveal .card .b { font-size: .8em; color: #3D4659; margin-top: 10px; line-height: 1.4; }
+.reveal .card .ico { font-size: 1.3em; }
+
+/* verdict table */
+.reveal table.verdict { font-size: .68em; width: 100%; border-collapse: collapse; }
+.reveal table.verdict th { color: white; background: $uf-blue; padding: 8px 10px; text-align: left; }
+.reveal table.verdict td { padding: 7px 10px; border-bottom: 1px solid #E3E5E9; }
+.reveal .pill { display: inline-block; padding: 2px 12px; border-radius: 999px; font-weight: 700; font-size: .9em; }
+.reveal .pill.yes { background: #E2F3E8; color: #1C6B3A; }
+.reveal .pill.no { background: #FDE6DE; color: #B03010; }
+.reveal .pill.mid { background: #EEF1FB; color: $uf-blue; }
+
+.reveal .eq { font-size: .7em; background: $uf-light; padding: 10px 18px; border-radius: 10px; display: inline-block; }
+.reveal img.fig { max-height: 560px; }
+.reveal .footer-cite { position: absolute; bottom: -30px; left: 0; font-size: 16px; color: $uf-muted; }
+.reveal .references { font-size: .58em; } .reveal .references .csl-entry { margin-bottom: .35em; }
+.reveal .slides section.center:not(.uf-section) h2,
+.reveal .slides section.center:not(.uf-section) .card,
+.reveal .slides section.center:not(.uf-section) .stat,
+.reveal .slides section.center:not(.uf-section) .takeaway { text-align: left; }
+.reveal #refs .csl-entry, .reveal div.references .csl-entry { font-size: 21px !important; line-height: 1.3; }

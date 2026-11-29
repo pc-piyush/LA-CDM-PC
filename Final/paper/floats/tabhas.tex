@@ -1,0 +1,18 @@
+\begin{table}[t]
+\centering
+\caption{Each HA alone on identical test records: history only, random tests (as many as the baseline DA
+ordered), the baseline DA's tests, or all tests. Answers are each HA's most probable disease.\label{tabhas}}
+\small
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabular}{lrrrrr}
+\toprule
+HA & None & Rand. & DA's & All & ECE \\
+\midrule
+Zero-shot Llama & 61.3 & 63.3 & 82.5 & 75.4 & 10.8 \\
+Baseline (shared) & 63.3 & 64.6 & 87.9 & 87.9 & 5.6 \\
+Separately fine-tuned & \textbf{78.3} & \textbf{80.8} & 88.8 & 90.0 & 4.5 \\
+CLM, plain Llama & 70.8 & 73.3 & 85.4 & 85.4 & 6.8 \\
+CLM, fine-tuned backbone & 77.1 & 80.0 & 89.2 & 90.8 & 4.9 \\
+\bottomrule
+\end{tabular}
+\end{table}

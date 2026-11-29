@@ -1,0 +1,18 @@
+\begin{table}[t]
+\centering
+\caption{External validation: 152 published case reports in the MIMIC-CDM format (not MIMIC data), each
+fixed system run once. $\Delta$: accuracy minus the baseline, paired bootstrap 95\% CI. Cost per case.\label{tabexternal}}
+\small
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabular}{lrrrr}
+\toprule
+System & DA & HA (defer) & $\Delta$ vs.\ baseline & Cost \\
+\midrule
+Baseline & 86.8 & 90.1 & -- & \$1,374 \\
+H3a & 89.5 & 92.1 & $+2.6$ [$-3.3$, $+7.9$] & \textbf{\$1,077} \\
+H3a + defer & 92.1 & -- & $+5.3$ [$0.0$, $+11.2$] & \$1,077 \\
+H4b & 87.5 & 90.1 & $+0.7$ [$-4.6$, $+5.9$] & \$1,320 \\
+H4c joint & 78.9 & 82.2 & $-7.9$ [$-15.1$, $-1.3$] & \$1,181 \\
+\bottomrule
+\end{tabular}
+\end{table}

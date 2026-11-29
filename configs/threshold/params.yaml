@@ -88,3 +88,33 @@ severity:
       imaging_regex: "necros|pseudocyst|walled.off|pleural effusion|peripancreatic (fluid )?collection"
       bun_gt: 25
   weights: {0: 1.0, 1: 1.5, 2: 2.0}
+
+# ---------------------------------------------------------------------------------------------
+# Patient-state study (README_STATE.md). Read by src/threshold/state_format.py and scripts s07-s09.
+state_format:
+  z_abnormal: 2.0               # robust z vs. the training cohort above which a lab value is listed
+  # Optional clinical reference ranges {analyte name, lower case: [low, high]}; they override the
+  # z rule for that analyte. The cohort is all abdominal emergencies, so its median is not "normal"
+  # for e.g. white cells or lipase. REVIEW (units must match the lab strings), e.g.:
+  #   lipase: [0, 60]
+  #   white blood cells: [4.0, 11.0]
+  reference_ranges: {}
+  imaging: impression           # impression (IMPRESSION section only, when present) | full
+  evidence_eps: 0.05            # s2/s3: list a diagnosis when its probability moves at least this much
+  kl_little: 0.02               # s2/s3: KL below this -> "adds little to what was already known"
+  show_numbers: true            # s2/s3: print "(0.31 -> 0.58)"
+  top_k_tests: 3                # s3: suggested next tests
+  value_model_file: value_model.joblib
+
+info_mining:                    # s07: label every ordered test from real trajectories
+  kl_redundant: 0.02            # KL(after || before) below this -> redundant
+  dlogp_informative: 0.10       # log p(true dx) up by at least this -> informative
+  rule_out_drop: 0.05           # a wrong diagnosis' probability down by at least this -> rule_out
+  min_n: 20                     # smallest cell reported in context tables (also a privacy floor)
+  redundant_rule_share: 0.6     # context x test cells at least this redundant -> redundancy_rules.psv
+
+value_model:                    # s08: expected information of a test, trained on the training split
+  contexts_per_patient: 6       # simulated "already revealed" sets per patient
+  max_context_size: 3           # agents order ~1.5 tests, so contexts are small
+  n_folds: 5                    # cross-fitted state model, so training targets are out-of-sample
+  seed: 269

@@ -5,3 +5,8 @@ generate_confidence_calibration: true
 max_length: 4096
 max_steps: 13
 lenient_parsing: false   # true = round-3 parser (bold labels, missing Thought:, "Name (ABBR)")
+# Patient-state format shown to the agents (README_STATE.md): s0 raw (LA-CDM) | s1 compressed |
+# s2 s1 + evidence lines | s3 s2 + state-model estimate and suggested next tests.
+state_format: s0
+state_artifacts_dir:     # default: $THRESHOLD_ARTIFACTS_DIR, else artifacts_dir in the params file
+state_params_file:       # default: configs/threshold/params.yaml (section state_format)

@@ -1,0 +1,856 @@
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml" lang="en" xml:lang="en"><head>
+
+<meta charset="utf-8">
+<meta name="generator" content="quarto-1.9.37">
+
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=yes">
+
+
+<title>pipeline_explained</title>
+<style>
+/* Default styles provided by pandoc.
+** See https://pandoc.org/MANUAL.html#variables-for-html for config info.
+*/
+code{white-space: pre-wrap;}
+span.smallcaps{font-variant: small-caps;}
+div.columns{display: flex; gap: min(4vw, 1.5em);}
+div.column{flex: auto; overflow-x: auto;}
+div.hanging-indent{margin-left: 1.5em; text-indent: -1.5em;}
+ul.task-list{list-style: none;}
+ul.task-list li input[type="checkbox"] {
+  width: 0.8em;
+  margin: 0 0.8em 0.2em -1em; /* quarto-specific, see https://github.com/quarto-dev/quarto-cli/issues/4556 */ 
+  vertical-align: middle;
+}
+</style>
+
+
+<script src="PIPELINE_EXPLAINED_files/libs/clipboard/clipboard.min.js"></script>
+<script src="PIPELINE_EXPLAINED_files/libs/quarto-html/quarto.js" type="module"></script>
+<script src="PIPELINE_EXPLAINED_files/libs/quarto-html/tabsets/tabsets.js" type="module"></script>
+<script src="PIPELINE_EXPLAINED_files/libs/quarto-html/popper.min.js"></script>
+<script src="PIPELINE_EXPLAINED_files/libs/quarto-html/tippy.umd.min.js"></script>
+<script src="PIPELINE_EXPLAINED_files/libs/quarto-html/anchor.min.js"></script>
+<link href="PIPELINE_EXPLAINED_files/libs/quarto-html/tippy.css" rel="stylesheet">
+<link href="PIPELINE_EXPLAINED_files/libs/quarto-html/quarto-syntax-highlighting-7f8f88aac4f3542376d5c11b86a4c14d.css" rel="stylesheet" id="quarto-text-highlighting-styles">
+<script src="PIPELINE_EXPLAINED_files/libs/bootstrap/bootstrap.min.js"></script>
+<link href="PIPELINE_EXPLAINED_files/libs/bootstrap/bootstrap-icons.css" rel="stylesheet">
+<link href="PIPELINE_EXPLAINED_files/libs/bootstrap/bootstrap-138a6193a3bd40baf1e627da441a4734.min.css" rel="stylesheet" append-hash="true" id="quarto-bootstrap" data-mode="light">
+
+
+</head>
+
+<body class="fullcontent quarto-light">
+
+<div id="quarto-content" class="page-columns page-rows-contents page-layout-article">
+
+<main class="content" id="quarto-document-content">
+
+
+
+
+<section id="how-the-project-works-in-plain-language" class="level1">
+<h1>How the project works, in plain language</h1>
+<p>This is a guide to the whole project: what the AI does, what we changed, how the experiments fit together, and what results we expect. No machine-learning background is assumed.</p>
+<p>For commands and file names, see <a href="README_STATE.md">README_STATE.md</a> (the state study) and <a href="README_THRESHOLD.md">README_THRESHOLD.md</a> (the threshold reward).</p>
+<hr>
+<section id="the-setting-an-ai-junior-doctor" class="level2">
+<h2 class="anchored" data-anchor-id="the-setting-an-ai-junior-doctor">1. The setting: an AI junior doctor</h2>
+<p>A patient arrives at the emergency department with abdominal pain. The AI reads a short history and must decide which of four conditions it is:</p>
+<p><strong>appendicitis · cholecystitis (gallbladder) · diverticulitis (colon) · pancreatitis</strong></p>
+<p>Before deciding, it can order tests one at a time and read each result. The tests are blood panels, urinalysis, CT, ultrasound, MRI, X-ray and a physical exam.</p>
+<pre><code>history → "order CBC" → result → "order CT" → result → "diagnosis: appendicitis"</code></pre>
+<p>A good doctor gets the diagnosis right <strong>and</strong> doesn’t order tests that won’t change anything. Tests cost money, time and sometimes radiation.</p>
+<p>The AI is a language model (Llama 3, 8B) that learns by trial and error. It handles each patient several times. Attempts that score better than its other attempts are reinforced, and worse ones are discouraged. The score is called the <strong>reward</strong>.</p>
+<hr>
+</section>
+<section id="what-we-have-done-so-far-rounds-13" class="level2">
+<h2 class="anchored" data-anchor-id="what-we-have-done-so-far-rounds-13">2. What we have done so far (rounds 1–3)</h2>
+<table class="caption-top table">
+<colgroup>
+<col style="width: 33%">
+<col style="width: 33%">
+<col style="width: 33%">
+</colgroup>
+<thead>
+<tr class="header">
+<th>Round</th>
+<th>Question</th>
+<th>What we found</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>1–2</td>
+<td>Original reward (“+1 if correct, minus the price of each test”) vs.&nbsp;our <strong>threshold reward</strong> (“test only when you’re genuinely unsure”)</td>
+<td>The threshold reward was about 10–12 macro-F1 points better. The original reward collapsed in 3 of 6 seeds: the AI learned to give no diagnosis at all.</td>
+</tr>
+<tr class="even">
+<td>2</td>
+<td>Does weighting severe cases more help?</td>
+<td>No measurable effect.</td>
+</tr>
+<tr class="odd">
+<td>3 (running)</td>
+<td>Was the original reward unfairly handicapped by bugs (answer formatting, charging failed attempts for tests)?</td>
+<td>Fixed baseline “A_fix” vs.&nbsp;threshold reward. This is the deciding comparison.</td>
+</tr>
+</tbody>
+</table>
+<p>Two problems remained in every version: - <strong>About 50% premature stops.</strong> The AI diagnoses while a useful test was still available. - <strong>High cost.</strong> Threshold variants spent $400–480 more per patient than the original reward.</p>
+<hr>
+</section>
+<section id="the-new-idea-change-what-the-ai-sees-not-only-what-its-rewarded-for" class="level2">
+<h2 class="anchored" data-anchor-id="the-new-idea-change-what-the-ai-sees-not-only-what-its-rewarded-for">3. The new idea: change what the AI <em>sees</em>, not only what it’s <em>rewarded for</em></h2>
+<p>So far we have only changed the reward. But the AI’s view of the patient may be its main weakness. Today it sees a raw transcript: the history, then each test result pasted in full. A blood panel is a long list like:</p>
+<pre><code>White Blood Cells: 15.2 K/uL, Red Blood Cells: 4.5 m/uL, Hemoglobin: 13.9 g/dL, Hematocrit: 41.0 %,
+MCV: 90.0 fL, MCH: 30.1 pg, Platelet Count: 250 K/uL, Neutrophils: 85.0 %, Lymphocytes: 9.1 %, ...</code></pre>
+<p>One value matters (white cells are high). The rest are noise. Nothing tells the AI what the result means: what it points to, and what it rules out.</p>
+<p><strong>The new study asks two things:</strong> 1. Which tests the AI ordered taught it nothing? Those are where the money is wasted. 2. If we write the patient’s state more clearly, does the AI diagnose better, with the same tests?</p>
+<section id="the-key-tool-a-simple-second-opinion-model" class="level3">
+<h3 class="anchored" data-anchor-id="the-key-tool-a-simple-second-opinion-model">The key tool: a simple “second opinion” model</h3>
+<p>We already have a small statistical model, a calibrated logistic regression. Given the history and any set of test results, it estimates the chance of each disease, for example “appendicitis 62%, cholecystitis 20%, …”. It’s fast, trained only on training patients, and never sees the answers for the patients we evaluate.</p>
+<p>For every test the AI orders, we compare that model’s estimate <strong>before</strong> and <strong>after</strong> the result. The size of the change is how much the test told us.</p>
+</section>
+<section id="not-every-no-change-is-waste" class="level3">
+<h3 class="anchored" data-anchor-id="not-every-no-change-is-waste">Not every “no change” is waste</h3>
+<table class="caption-top table">
+<colgroup>
+<col style="width: 33%">
+<col style="width: 33%">
+<col style="width: 33%">
+</colgroup>
+<thead>
+<tr class="header">
+<th>What happened</th>
+<th>Example</th>
+<th>Label</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>Nothing moved</td>
+<td>Ultrasound after a CT that already showed appendicitis</td>
+<td><strong>redundant</strong>: wasted money</td>
+</tr>
+<tr class="even">
+<td>A normal result pushed a competing disease down</td>
+<td>Normal lipase means pancreatitis is now unlikely</td>
+<td><strong>rule-out</strong>: useful</td>
+</tr>
+<tr class="odd">
+<td>The right answer became more likely</td>
+<td>CT shows an inflamed appendix</td>
+<td><strong>informative</strong></td>
+</tr>
+<tr class="even">
+<td>The right answer became less likely</td>
+<td>Unusual result pointing elsewhere</td>
+<td><strong>misleading</strong></td>
+</tr>
+<tr class="odd">
+<td>The test isn’t in the record</td>
+<td>MRI was never done for this patient</td>
+<td><strong>unavailable</strong>: wasted turn</td>
+</tr>
+</tbody>
+</table>
+<p>This distinction is the heart of the study. A naive “did the top diagnosis change?” rule would call rule-out tests useless, even though excluding diseases is half of diagnosis.</p>
+<hr>
+</section>
+</section>
+<section id="the-pipeline-step-by-step" class="level2">
+<h2 class="anchored" data-anchor-id="the-pipeline-step-by-step">4. The pipeline, step by step</h2>
+<pre><code>                 ┌────────────────────────────────────────────────┐
+                 │  Existing: trained AI checkpoints + their       │
+                 │  recorded test patients (trajectories)          │
+                 └───────────────┬────────────────────────────────┘
+                                 │
+   Stage 1 ─ MINE                ▼                       (no GPU)
+   "Which tests told us nothing?"  →  redundancy tables, $ wasted
+                                 │
+   Stage 2 ─ VALUE MODEL         ▼                       (no GPU)
+   "Before ordering, how much is this test likely to tell us?"
+                                 │
+   Stage 3a ─ SAME TESTS, NEW WRITING        (GPU, no training)
+   Same tests per patient; four ways of writing the results
+                                 │
+   Stage 3b ─ FULL EPISODES, NEW WRITING     (GPU, no training)
+   The AI chooses its own tests again, seeing the new format
+                                 │
+   Stage 3c ─ RETRAIN WITH THE BEST FORMAT   (GPU, training)
+                                 │
+   Stage 4 ─ COST-AWARE REWARD (next)
+   Charge only for tests that turned out redundant</code></pre>
+<p>Stages 1–3b need <strong>no training</strong>. They reuse the AI checkpoints we already have, so they are cheap and fast. Even if training runs slip, they produce results.</p>
+<section id="stage-1-mine-the-trajectories" class="level3">
+<h3 class="anchored" data-anchor-id="stage-1-mine-the-trajectories">Stage 1: Mine the trajectories</h3>
+<p><strong>What it does:</strong> goes through every test every trained AI ordered for the test patients, labels it (redundant, rule-out, and so on), and adds up the cost.</p>
+<p><strong>Output, in plain words:</strong> - “Run X spent $1,300 per patient, of which $500 went on tests that changed nothing.” - “After a CT plus blood work, an ultrasound was redundant 80% of the time.” - “The AI changed its own guess after redundant tests 40% of the time.” That would mean it reacts to noise.</p>
+</section>
+<section id="stage-2-the-test-value-model" class="level3">
+<h3 class="anchored" data-anchor-id="stage-2-the-test-value-model">Stage 2: The test-value model</h3>
+<p>Stage 1 judges tests after the fact. When ordering, the AI doesn’t know the result yet. So we train a small model to predict: <em>given what’s known now, how much is this test likely to tell us?</em></p>
+<p>It learns from training patients only, by simulating “we already know A and B; what does adding C tell us?” across many combinations. We check it against a simple rule (“CT is usually informative”) to see whether knowing the current situation adds anything.</p>
+</section>
+<section id="stage-3-four-ways-to-write-the-patients-state" class="level3">
+<h3 class="anchored" data-anchor-id="stage-3-four-ways-to-write-the-patients-state">Stage 3: Four ways to write the patient’s state</h3>
+<p>The same CBC result, written four ways:</p>
+<p><strong>S0, raw (today):</strong></p>
+<pre><code>White Blood Cells: 15.2 K/uL, Red Blood Cells: 4.5 m/uL, Hemoglobin: 13.9 g/dL, ... (20 values)</code></pre>
+<p><strong>S1, compressed:</strong> show only what’s abnormal.</p>
+<pre><code>20 values reported.
+High: White Blood Cells 15.2 K/uL; Neutrophils 85.0 %
+All other 18 graded values within the usual range.</code></pre>
+<p><strong>S2, compressed + meaning:</strong> add what the result points to and away from.</p>
+<pre><code>...
+Evidence: supports appendicitis (0.40 -&gt; 0.55); argues against cholecystitis (0.30 -&gt; 0.18).</code></pre>
+<p><strong>S3, everything + guidance:</strong> add the current overall estimate and which tests would help most next.</p>
+<pre><code>...
+Current statistical estimate: appendicitis 0.55, diverticulitis 0.22, cholecystitis 0.18, pancreatitis 0.05
+Tests most likely to change the estimate next: CT, Ultrasound, Physical Examination</code></pre>
+<p><strong>Three ways of testing these formats:</strong> - <strong>3a, same tests.</strong> Each patient gets exactly the same test results in all four formats; only the writing differs. Any difference in accuracy is caused by the writing alone. We run it three ways: - with the tests the AI itself chose; - with <strong>all</strong> tests, the “perfect information” ceiling; - with <strong>none</strong>, the history only, as a floor. - <strong>3b, full episodes.</strong> The AI picks its own tests again while seeing the new format. This shows whether clearer writing also changes <em>which</em> tests it orders and <em>when</em> it stops. - <strong>3c, retrain.</strong> Train a new AI from scratch with the winning format, against the A_fix baseline from round 3.</p>
+</section>
+<section id="stage-4-cost-aware-reward-planned" class="level3">
+<h3 class="anchored" data-anchor-id="stage-4-cost-aware-reward-planned">Stage 4: Cost-aware reward (planned)</h3>
+<p>Charge the AI for a test only if it turned out to be redundant. Never charge for rule-out tests, and give a small bonus for tests the value model rated as worth ordering. This targets cost directly without discouraging useful testing.</p>
+<hr>
+</section>
+</section>
+<section id="expected-results" class="level2">
+<h2 class="anchored" data-anchor-id="expected-results">5. Expected results</h2>
+<p>These are <strong>predictions made before running anything</strong>, with the reasoning behind each. Writing them down first lets us judge the real results honestly. Numbers in round brackets are rough guesses, not measurements.</p>
+<section id="stage-1-mining" class="level3">
+<h3 class="anchored" data-anchor-id="stage-1-mining">Stage 1: mining</h3>
+<table class="caption-top table">
+<colgroup>
+<col style="width: 50%">
+<col style="width: 50%">
+</colgroup>
+<thead>
+<tr class="header">
+<th>Expectation</th>
+<th>Why</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>A large share of spending goes on redundant tests (perhaps a third to half)</td>
+<td>Threshold variants ordered fewer but costlier tests, often imaging. Imaging after imaging rarely adds much.</td>
+</tr>
+<tr class="even">
+<td>The most redundant combinations: ultrasound or X-ray after CT, and overlapping blood panels (Basic panel after Comprehensive panel, which contains it)</td>
+<td>These tests overlap heavily in what they measure.</td>
+</tr>
+<tr class="odd">
+<td>CT is the most often “informative” test</td>
+<td>It distinguishes all four diseases.</td>
+</tr>
+<tr class="even">
+<td>Rule-out tests are a real share (perhaps 10–20%)</td>
+<td>Normal lipase and normal liver tests routinely exclude pancreatitis and gallbladder disease.</td>
+</tr>
+<tr class="odd">
+<td>MRI requests are frequently “unavailable”</td>
+<td>MRI is rare in these records.</td>
+</tr>
+<tr class="even">
+<td>The AI’s own guess changes after redundant tests more than it should</td>
+<td>Raw transcripts make it hard to tell signal from noise.</td>
+</tr>
+</tbody>
+</table>
+</section>
+<section id="stage-2-value-model" class="level3">
+<h3 class="anchored" data-anchor-id="stage-2-value-model">Stage 2: value model</h3>
+<ul>
+<li><strong>Expected:</strong> it beats the simple per-test average clearly, because the same test is worth a lot before a CT and little after one.</li>
+<li><strong>If not:</strong> the ranking in S3 adds nothing, and S2 becomes the main format.</li>
+</ul>
+</section>
+<section id="stage-3a-same-tests-new-writing" class="level3">
+<h3 class="anchored" data-anchor-id="stage-3a-same-tests-new-writing">Stage 3a: same tests, new writing</h3>
+<table class="caption-top table">
+<colgroup>
+<col style="width: 33%">
+<col style="width: 33%">
+<col style="width: 33%">
+</colgroup>
+<thead>
+<tr class="header">
+<th>Format</th>
+<th>Expected change vs.&nbsp;S0</th>
+<th>Reasoning</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>S1</td>
+<td>Small gain or no change (0–2 macro-F1 points), much shorter prompts</td>
+<td>Less noise. The risk is hiding a value that mattered.</td>
+</tr>
+<tr class="even">
+<td>S2</td>
+<td>Clear gain (perhaps 2–5 points), largest for diverticulitis and pancreatitis</td>
+<td>The AI is told explicitly what each result rules in and out. Those two classes are where lab and rule-out evidence matters most.</td>
+</tr>
+<tr class="odd">
+<td>S3</td>
+<td>Highest accuracy, but close to the statistical model’s own accuracy</td>
+<td>The AI may simply copy the estimate, so S3 counts as an upper bound, not the main result.</td>
+</tr>
+<tr class="even">
+<td>All-tests ceiling</td>
+<td>Above every own-choice result</td>
+<td>More information. The gap shows how much better test choice could help.</td>
+</tr>
+</tbody>
+</table>
+<p>We also expect fewer prompts that exceed the 4,096-token limit used in training under S1–S3, because raw lab panels are long.</p>
+</section>
+<section id="stage-3b-full-episodes" class="level3">
+<h3 class="anchored" data-anchor-id="stage-3b-full-episodes">Stage 3b: full episodes</h3>
+<ul>
+<li><strong>Expected:</strong> fewer premature stops with S2 and S3 (from about 50% down toward 35–40%). The AI can now see that a competing disease hasn’t been ruled out yet.</li>
+<li><strong>Expected:</strong> a similar or lower cost per patient, because “adds little” lines discourage repeat imaging.</li>
+<li><strong>Possible surprise:</strong> accuracy rises in 3a but not in 3b. That means the format helps the diagnosis, but a model trained on raw text doesn’t change its test-ordering habits. That is the reason for 3c.</li>
+</ul>
+</section>
+<section id="stage-3c-retraining" class="level3">
+<h3 class="anchored" data-anchor-id="stage-3c-retraining">Stage 3c: retraining</h3>
+<ul>
+<li><strong>Expected:</strong> A_fix with S2 beats A_fix with S0 on macro-F1 and has fewer premature stops, at similar cost.</li>
+<li>This would be the strongest result: an improvement from <strong>state modelling alone</strong>, without touching the reward.</li>
+</ul>
+</section>
+<section id="how-each-outcome-would-be-read" class="level3">
+<h3 class="anchored" data-anchor-id="how-each-outcome-would-be-read">How each outcome would be read</h3>
+<table class="caption-top table">
+<colgroup>
+<col style="width: 33%">
+<col style="width: 33%">
+<col style="width: 33%">
+</colgroup>
+<thead>
+<tr class="header">
+<th>What we see</th>
+<th>What it means</th>
+<th>What we do next</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>S2 &gt; S0 in 3a and 3b</td>
+<td>The state representation was a real bottleneck</td>
+<td>Train S2 (3c); make it the main finding</td>
+</tr>
+<tr class="even">
+<td>S1 ≈ S0, S2 &gt; S1</td>
+<td>Shortening alone doesn’t help; explaining evidence does</td>
+<td>Emphasise the evidence lines</td>
+</tr>
+<tr class="odd">
+<td>S3 ≫ S2, S3 ≈ the statistical model</td>
+<td>The AI is copying the estimate</td>
+<td>Report S2 as the main result, S3 as an upper bound</td>
+</tr>
+<tr class="even">
+<td>Nothing beats S0</td>
+<td>The AI already extracts what it needs from raw text</td>
+<td>Focus on Stage 4 (cost reward) and report the mining as the contribution</td>
+</tr>
+<tr class="odd">
+<td>Mining shows little redundancy</td>
+<td>Spending is mostly justified</td>
+<td>The cost gap comes from expensive but useful tests; report that honestly</td>
+</tr>
+</tbody>
+</table>
+<hr>
+</section>
+</section>
+<section id="why-this-is-a-fair-test" class="level2">
+<h2 class="anchored" data-anchor-id="why-this-is-a-fair-test">6. Why this is a fair test</h2>
+<ul>
+<li><strong>No cheating with answers.</strong> The formats never use the correct diagnosis. The statistical model and the value model are trained only on training patients.</li>
+<li><strong>No hidden hints.</strong> The formats never say which tests exist in a patient’s record. That would leak information, because which tests were done correlates with the disease.</li>
+<li><strong>Fair comparison.</strong> In 3a every format gets exactly the same patients and tests. In 3c every arm gets the same reward, steps and seeds.</li>
+<li><strong>Statistics.</strong> Paired tests across the same patients (exact McNemar), several seeds, and seed-level results reported, not only averages.</li>
+<li><strong>Privacy.</strong> Patient-level files stay on HiPerGator. Only summary tables are shared.</li>
+</ul>
+<hr>
+</section>
+<section id="known-limitations" class="level2">
+<h2 class="anchored" data-anchor-id="known-limitations">7. Known limitations</h2>
+<ul>
+<li><strong>“Usual range” is relative to this group of patients</strong> unless clinical reference ranges are filled in. In a group of abdominal emergencies, a mildly raised white count can look “usual”.</li>
+<li><strong>The statistical model is the yardstick.</strong> It reads imaging reports through simple word-frequency features, so it may undervalue a report a doctor would find decisive.</li>
+<li><strong>Order matters.</strong> A test’s value depends on what came before it. The tables are therefore broken down by context.</li>
+<li><strong>This is a research setting</strong>, not a clinical tool. There are four diseases and one hospital’s records.</li>
+</ul>
+<hr>
+</section>
+<section id="glossary" class="level2">
+<h2 class="anchored" data-anchor-id="glossary">8. Glossary</h2>
+<table class="caption-top table">
+<colgroup>
+<col style="width: 50%">
+<col style="width: 50%">
+</colgroup>
+<thead>
+<tr class="header">
+<th>Term</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><strong>Macro-F1</strong></td>
+<td>Accuracy-like score that weighs all four diseases equally</td>
+</tr>
+<tr class="even">
+<td><strong>Trajectory</strong></td>
+<td>One full record of the AI handling one patient: tests ordered, results, diagnosis</td>
+</tr>
+<tr class="odd">
+<td><strong>Checkpoint</strong></td>
+<td>A saved copy of the AI partway through training (e.g.&nbsp;after 600 steps)</td>
+</tr>
+<tr class="even">
+<td><strong>Reward</strong></td>
+<td>The score that tells the AI how well an attempt went</td>
+</tr>
+<tr class="odd">
+<td><strong>Premature stop</strong></td>
+<td>Diagnosing while a useful test was still available</td>
+</tr>
+<tr class="even">
+<td><strong>KL divergence</strong></td>
+<td>A standard measure of how much a set of probabilities changed; here, how much a test told us</td>
+</tr>
+<tr class="odd">
+<td><strong>Calibrated</strong></td>
+<td>When the model says 70%, it is right about 70% of the time</td>
+</tr>
+<tr class="even">
+<td><strong>A_fix</strong></td>
+<td>The original LA-CDM reward with its bugs fixed: the fair baseline</td>
+</tr>
+<tr class="odd">
+<td><strong>S0–S3</strong></td>
+<td>The four ways of writing the patient’s state (raw, compressed, + evidence, + guidance)</td>
+</tr>
+</tbody>
+</table>
+</section>
+</section>
+
+</main>
+<!-- /main column -->
+<script id="quarto-html-after-body" type="application/javascript">
+  window.document.addEventListener("DOMContentLoaded", function (event) {
+    const icon = "";
+    const anchorJS = new window.AnchorJS();
+    anchorJS.options = {
+      placement: 'right',
+      icon: icon
+    };
+    anchorJS.add('.anchored');
+    const isCodeAnnotation = (el) => {
+      for (const clz of el.classList) {
+        if (clz.startsWith('code-annotation-')) {                     
+          return true;
+        }
+      }
+      return false;
+    }
+    const onCopySuccess = function(e) {
+      // button target
+      const button = e.trigger;
+      // don't keep focus
+      button.blur();
+      // flash "checked"
+      button.classList.add('code-copy-button-checked');
+      var currentTitle = button.getAttribute("title");
+      button.setAttribute("title", "Copied!");
+      let tooltip;
+      if (window.bootstrap) {
+        button.setAttribute("data-bs-toggle", "tooltip");
+        button.setAttribute("data-bs-placement", "left");
+        button.setAttribute("data-bs-title", "Copied!");
+        tooltip = new bootstrap.Tooltip(button, 
+          { trigger: "manual", 
+            customClass: "code-copy-button-tooltip",
+            offset: [0, -8]});
+        tooltip.show();    
+      }
+      setTimeout(function() {
+        if (tooltip) {
+          tooltip.hide();
+          button.removeAttribute("data-bs-title");
+          button.removeAttribute("data-bs-toggle");
+          button.removeAttribute("data-bs-placement");
+        }
+        button.setAttribute("title", currentTitle);
+        button.classList.remove('code-copy-button-checked');
+      }, 1000);
+      // clear code selection
+      e.clearSelection();
+    }
+    const getTextToCopy = function(trigger) {
+      const outerScaffold = trigger.parentElement.cloneNode(true);
+      const codeEl = outerScaffold.querySelector('code');
+      for (const childEl of codeEl.children) {
+        if (isCodeAnnotation(childEl)) {
+          childEl.remove();
+        }
+      }
+      return codeEl.innerText;
+    }
+    const clipboard = new window.ClipboardJS('.code-copy-button:not([data-in-quarto-modal])', {
+      text: getTextToCopy
+    });
+    clipboard.on('success', onCopySuccess);
+    if (window.document.getElementById('quarto-embedded-source-code-modal')) {
+      const clipboardModal = new window.ClipboardJS('.code-copy-button[data-in-quarto-modal]', {
+        text: getTextToCopy,
+        container: window.document.getElementById('quarto-embedded-source-code-modal')
+      });
+      clipboardModal.on('success', onCopySuccess);
+    }
+      var localhostRegex = new RegExp(/^(?:http|https):\/\/localhost\:?[0-9]*\//);
+      var mailtoRegex = new RegExp(/^mailto:/);
+        var filterRegex = new RegExp('/' + window.location.host + '/');
+      var isInternal = (href) => {
+          return filterRegex.test(href) || localhostRegex.test(href) || mailtoRegex.test(href);
+      }
+      // Inspect non-navigation links and adorn them if external
+     var links = window.document.querySelectorAll('a[href]:not(.nav-link):not(.navbar-brand):not(.toc-action):not(.sidebar-link):not(.sidebar-item-toggle):not(.pagination-link):not(.no-external):not([aria-hidden]):not(.dropdown-item):not(.quarto-navigation-tool):not(.about-link)');
+      for (var i=0; i<links.length; i++) {
+        const link = links[i];
+        if (!isInternal(link.href)) {
+          // undo the damage that might have been done by quarto-nav.js in the case of
+          // links that we want to consider external
+          if (link.dataset.originalHref !== undefined) {
+            link.href = link.dataset.originalHref;
+          }
+        }
+      }
+    function tippyHover(el, contentFn, onTriggerFn, onUntriggerFn) {
+      const config = {
+        allowHTML: true,
+        maxWidth: 500,
+        delay: 100,
+        arrow: false,
+        appendTo: function(el) {
+            return el.parentElement;
+        },
+        interactive: true,
+        interactiveBorder: 10,
+        theme: 'quarto',
+        placement: 'bottom-start',
+      };
+      if (contentFn) {
+        config.content = contentFn;
+      }
+      if (onTriggerFn) {
+        config.onTrigger = onTriggerFn;
+      }
+      if (onUntriggerFn) {
+        config.onUntrigger = onUntriggerFn;
+      }
+      window.tippy(el, config); 
+    }
+    const noterefs = window.document.querySelectorAll('a[role="doc-noteref"]');
+    for (var i=0; i<noterefs.length; i++) {
+      const ref = noterefs[i];
+      tippyHover(ref, function() {
+        // use id or data attribute instead here
+        let href = ref.getAttribute('data-footnote-href') || ref.getAttribute('href');
+        try { href = new URL(href).hash; } catch {}
+        const id = href.replace(/^#\/?/, "");
+        const note = window.document.getElementById(id);
+        if (note) {
+          return note.innerHTML;
+        } else {
+          return "";
+        }
+      });
+    }
+    const xrefs = window.document.querySelectorAll('a.quarto-xref');
+    const processXRef = (id, note) => {
+      // Strip column container classes
+      const stripColumnClz = (el) => {
+        el.classList.remove("page-full", "page-columns");
+        if (el.children) {
+          for (const child of el.children) {
+            stripColumnClz(child);
+          }
+        }
+      }
+      stripColumnClz(note)
+      if (id === null || id.startsWith('sec-')) {
+        // Special case sections, only their first couple elements
+        const container = document.createElement("div");
+        if (note.children && note.children.length > 2) {
+          container.appendChild(note.children[0].cloneNode(true));
+          for (let i = 1; i < note.children.length; i++) {
+            const child = note.children[i];
+            if (child.tagName === "P" && child.innerText === "") {
+              continue;
+            } else {
+              container.appendChild(child.cloneNode(true));
+              break;
+            }
+          }
+          if (window.Quarto?.typesetMath) {
+            window.Quarto.typesetMath(container);
+          }
+          return container.innerHTML
+        } else {
+          if (window.Quarto?.typesetMath) {
+            window.Quarto.typesetMath(note);
+          }
+          return note.innerHTML;
+        }
+      } else {
+        // Remove any anchor links if they are present
+        const anchorLink = note.querySelector('a.anchorjs-link');
+        if (anchorLink) {
+          anchorLink.remove();
+        }
+        if (window.Quarto?.typesetMath) {
+          window.Quarto.typesetMath(note);
+        }
+        if (note.classList.contains("callout")) {
+          return note.outerHTML;
+        } else {
+          return note.innerHTML;
+        }
+      }
+    }
+    for (var i=0; i<xrefs.length; i++) {
+      const xref = xrefs[i];
+      tippyHover(xref, undefined, function(instance) {
+        instance.disable();
+        let url = xref.getAttribute('href');
+        let hash = undefined; 
+        if (url.startsWith('#')) {
+          hash = url;
+        } else {
+          try { hash = new URL(url).hash; } catch {}
+        }
+        if (hash) {
+          const id = hash.replace(/^#\/?/, "");
+          const note = window.document.getElementById(id);
+          if (note !== null) {
+            try {
+              const html = processXRef(id, note.cloneNode(true));
+              instance.setContent(html);
+            } finally {
+              instance.enable();
+              instance.show();
+            }
+          } else {
+            // See if we can fetch this
+            fetch(url.split('#')[0])
+            .then(res => res.text())
+            .then(html => {
+              const parser = new DOMParser();
+              const htmlDoc = parser.parseFromString(html, "text/html");
+              const note = htmlDoc.getElementById(id);
+              if (note !== null) {
+                const html = processXRef(id, note);
+                instance.setContent(html);
+              } 
+            }).finally(() => {
+              instance.enable();
+              instance.show();
+            });
+          }
+        } else {
+          // See if we can fetch a full url (with no hash to target)
+          // This is a special case and we should probably do some content thinning / targeting
+          fetch(url)
+          .then(res => res.text())
+          .then(html => {
+            const parser = new DOMParser();
+            const htmlDoc = parser.parseFromString(html, "text/html");
+            const note = htmlDoc.querySelector('main.content');
+            if (note !== null) {
+              // This should only happen for chapter cross references
+              // (since there is no id in the URL)
+              // remove the first header
+              if (note.children.length > 0 && note.children[0].tagName === "HEADER") {
+                note.children[0].remove();
+              }
+              const html = processXRef(null, note);
+              instance.setContent(html);
+            } 
+          }).finally(() => {
+            instance.enable();
+            instance.show();
+          });
+        }
+      }, function(instance) {
+      });
+    }
+        let selectedAnnoteEl;
+        const selectorForAnnotation = ( cell, annotation) => {
+          let cellAttr = 'data-code-cell="' + cell + '"';
+          let lineAttr = 'data-code-annotation="' +  annotation + '"';
+          const selector = 'span[' + cellAttr + '][' + lineAttr + ']';
+          return selector;
+        }
+        const selectCodeLines = (annoteEl) => {
+          const doc = window.document;
+          const targetCell = annoteEl.getAttribute("data-target-cell");
+          const targetAnnotation = annoteEl.getAttribute("data-target-annotation");
+          const annoteSpan = window.document.querySelector(selectorForAnnotation(targetCell, targetAnnotation));
+          const lines = annoteSpan.getAttribute("data-code-lines").split(",");
+          const lineIds = lines.map((line) => {
+            return targetCell + "-" + line;
+          })
+          let top = null;
+          let height = null;
+          let parent = null;
+          if (lineIds.length > 0) {
+              //compute the position of the single el (top and bottom and make a div)
+              const el = window.document.getElementById(lineIds[0]);
+              top = el.offsetTop;
+              height = el.offsetHeight;
+              parent = el.parentElement.parentElement;
+            if (lineIds.length > 1) {
+              const lastEl = window.document.getElementById(lineIds[lineIds.length - 1]);
+              const bottom = lastEl.offsetTop + lastEl.offsetHeight;
+              height = bottom - top;
+            }
+            if (top !== null && height !== null && parent !== null) {
+              // cook up a div (if necessary) and position it 
+              let div = window.document.getElementById("code-annotation-line-highlight");
+              if (div === null) {
+                div = window.document.createElement("div");
+                div.setAttribute("id", "code-annotation-line-highlight");
+                div.style.position = 'absolute';
+                parent.appendChild(div);
+              }
+              div.style.top = top - 2 + "px";
+              div.style.height = height + 4 + "px";
+              div.style.left = 0;
+              let gutterDiv = window.document.getElementById("code-annotation-line-highlight-gutter");
+              if (gutterDiv === null) {
+                gutterDiv = window.document.createElement("div");
+                gutterDiv.setAttribute("id", "code-annotation-line-highlight-gutter");
+                gutterDiv.style.position = 'absolute';
+                const codeCell = window.document.getElementById(targetCell);
+                const gutter = codeCell.querySelector('.code-annotation-gutter');
+                gutter.appendChild(gutterDiv);
+              }
+              gutterDiv.style.top = top - 2 + "px";
+              gutterDiv.style.height = height + 4 + "px";
+            }
+            selectedAnnoteEl = annoteEl;
+          }
+        };
+        const unselectCodeLines = () => {
+          const elementsIds = ["code-annotation-line-highlight", "code-annotation-line-highlight-gutter"];
+          elementsIds.forEach((elId) => {
+            const div = window.document.getElementById(elId);
+            if (div) {
+              div.remove();
+            }
+          });
+          selectedAnnoteEl = undefined;
+        };
+          // Handle positioning of the toggle
+      window.addEventListener(
+        "resize",
+        throttle(() => {
+          elRect = undefined;
+          if (selectedAnnoteEl) {
+            selectCodeLines(selectedAnnoteEl);
+          }
+        }, 10)
+      );
+      function throttle(fn, ms) {
+      let throttle = false;
+      let timer;
+        return (...args) => {
+          if(!throttle) { // first call gets through
+              fn.apply(this, args);
+              throttle = true;
+          } else { // all the others get throttled
+              if(timer) clearTimeout(timer); // cancel #2
+              timer = setTimeout(() => {
+                fn.apply(this, args);
+                timer = throttle = false;
+              }, ms);
+          }
+        };
+      }
+        // Attach click handler to the DT
+        const annoteDls = window.document.querySelectorAll('dt[data-target-cell]');
+        for (const annoteDlNode of annoteDls) {
+          annoteDlNode.addEventListener('click', (event) => {
+            const clickedEl = event.target;
+            if (clickedEl !== selectedAnnoteEl) {
+              unselectCodeLines();
+              const activeEl = window.document.querySelector('dt[data-target-cell].code-annotation-active');
+              if (activeEl) {
+                activeEl.classList.remove('code-annotation-active');
+              }
+              selectCodeLines(clickedEl);
+              clickedEl.classList.add('code-annotation-active');
+            } else {
+              // Unselect the line
+              unselectCodeLines();
+              clickedEl.classList.remove('code-annotation-active');
+            }
+          });
+        }
+    const findCites = (el) => {
+      const parentEl = el.parentElement;
+      if (parentEl) {
+        const cites = parentEl.dataset.cites;
+        if (cites) {
+          return {
+            el,
+            cites: cites.split(' ')
+          };
+        } else {
+          return findCites(el.parentElement)
+        }
+      } else {
+        return undefined;
+      }
+    };
+    var bibliorefs = window.document.querySelectorAll('a[role="doc-biblioref"]');
+    for (var i=0; i<bibliorefs.length; i++) {
+      const ref = bibliorefs[i];
+      const citeInfo = findCites(ref);
+      if (citeInfo) {
+        tippyHover(citeInfo.el, function() {
+          var popup = window.document.createElement('div');
+          citeInfo.cites.forEach(function(cite) {
+            var citeDiv = window.document.createElement('div');
+            citeDiv.classList.add('hanging-indent');
+            citeDiv.classList.add('csl-entry');
+            var biblioDiv = window.document.getElementById('ref-' + cite);
+            if (biblioDiv) {
+              citeDiv.innerHTML = biblioDiv.innerHTML;
+            }
+            popup.appendChild(citeDiv);
+          });
+          return popup.innerHTML;
+        });
+      }
+    }
+  });
+  </script>
+</div> <!-- /content -->
+
+
+
+
+</body></html>

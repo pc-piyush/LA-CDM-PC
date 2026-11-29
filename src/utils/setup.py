@@ -141,6 +141,9 @@ def prepare_environment(cfg: DictConfig) -> Environment:
         generate_confidence_calibration=cfg.environment.generate_confidence_calibration,
         seed=cfg.training.seed,
         lenient_parsing=cfg.environment.get("lenient_parsing", False),
+        state_format=cfg.environment.get("state_format", "s0"),
+        state_artifacts_dir=cfg.environment.get("state_artifacts_dir", None),
+        state_params_file=cfg.environment.get("state_params_file", None),
     )
 
 

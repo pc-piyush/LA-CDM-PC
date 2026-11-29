@@ -8,6 +8,8 @@ scratch on UFRC's shared Llama 8B Instruct (`/data/ai/models/nlp/llama`), the ba
 **Full methods, design, step-by-step instructions and the issues-and-fixes list:
 [docs/THRESHOLD_PIPELINE.md](docs/THRESHOLD_PIPELINE.md).**
 
+**Follow-on study (patient-state formats, redundant tests, test value): [README_STATE.md](README_STATE.md).**
+
 ## Variants
 
 | Name | Reward | Advantages |

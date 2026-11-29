@@ -1,0 +1,433 @@
+---
+title: "Methods companion to the talk"
+subtitle: "Who Should Diagnose? Decoupling the hypothesis and decision agents in LA-CDM"
+author: "Omer Kahveci · Piyush Chaudhari · Edward Kemp"
+date: last-modified
+bibliography: references.bib
+format:
+  html:
+    toc: true
+    toc-depth: 2
+    toc-title: "Slides"
+    number-sections: false
+    embed-resources: true
+    theme: cosmo
+    mainfont: "Helvetica Neue, Helvetica, Arial, sans-serif"
+    linkcolor: "#0021A5"
+    html-math-method: katex
+  pdf:
+    toc: true
+    number-sections: false
+    colorlinks: true
+    geometry: margin=1in
+---
+
+This document explains, slide by slide, every method the talk refers to. Slide numbers match the deck
+(`slides.html`, 37 slides). It is deliberately theoretical: the slides show *what happened*; this explains
+*why the tools behave as they do*. Throughout, a patient is $x$ with true disease $y \in \mathcal{Y}$,
+$|\mathcal{Y}| = 4$ (appendicitis, cholecystitis, diverticulitis, pancreatitis), and the set of requestable
+tests is $\mathcal{T}$, $|\mathcal{T}| = 12$.
+
+# Slide 4 — Diagnosis as a sequential decision problem
+
+A diagnostic episode is a finite-horizon **partially observed decision process**. The hidden state is the
+disease $y$; the agent starts with an observation $o_0$ (the history) and at step $k$ chooses an action
+$a_k \in \mathcal{T} \cup \mathcal{Y}$: request a test (observe its result $o_{k+1}$) or stop and name a
+disease. The agent's information state is the transcript $s_k = (o_0, a_0, o_1, \dots, o_k)$, and a Bayes-optimal
+clinician would maintain the posterior $p(y \mid s_k)$.
+
+The value of a test is captured by the **expected value of information**. If stopping now earns the expected
+utility $\max_d p(d \mid s_k)$ and test $t$ costs $c(t)$, then
+
+$$
+\mathrm{EVI}(t \mid s_k) \;=\; \mathbb{E}_{o \sim p(o \mid s_k, t)}\Big[\max_d p(d \mid s_k, t, o)\Big] \;-\; \max_d p(d \mid s_k),
+$$
+
+and the test is worth ordering only if $\mathrm{EVI}(t \mid s_k) > \lambda\, c(t)$ for a cost weight
+$\lambda$. Two quantities therefore drive any testing policy: **how good the posterior already is** (the
+diagnoser) and **how much a test can move it** (the search). The whole project is about separating these
+two.
+
+# Slide 5 — MIMIC-CDM and its evaluation framework
+
+MIMIC-CDM [@hager2024evaluation] is built from MIMIC-IV [@johnson2023mimic]: 2,400 emergency admissions with
+a primary diagnosis of one of four abdominal diseases, together with the history of present illness, the
+physical examination, laboratory results mapped to panels, and radiology reports. The framework turns the
+record into an **environment**: the model emits a tool call ("Laboratory Tests: CBC"), and the environment
+returns the recorded result for that patient, or a message that it is unavailable. Two settings follow:
+
+* **Full information (CDM-FI):** everything is given at once; this measures diagnostic knowledge only.
+* **Autonomous (CDM):** the model must decide what to request; this measures knowledge *and* search.
+
+The difference between the two isolates the cost of having to gather information yourself.
+
+# Slide 6 — Comparing models with physicians
+
+Hager et al. report **mean per-class accuracy** (the average of the four per-disease recalls), which is the
+right summary when classes are imbalanced (957 vs 257 patients): a model that always says "appendicitis"
+would score 40% overall but only 25% per-class. Physician performance was measured on an 80-patient subset
+in the full-information setting, so the comparison is an upper reference, not a matched trial.
+
+# Slide 7 — How the failures were measured
+
+* **Guideline adherence:** for each disease, the authors list the tests that guidelines call for (e.g.
+  pancreatic enzymes for pancreatitis, imaging for most) and count how often the model requested each
+  category.
+* **Laboratory interpretation:** each lab value is compared with its reference range; the model is asked to
+  label it low / normal / high, giving a classification accuracy per class.
+* **Robustness:** perturbations of the prompt (removing instructions, "final" vs "primary" diagnosis),
+  of the order in which results are presented, and of how much information is provided. A model whose
+  accuracy changes under semantically irrelevant perturbations is not reasoning reliably.
+
+# Slide 8 — LA-CDM: language agents with two roles and one set of weights
+
+**Language agents.** An LLM policy $\pi_\theta(a \mid s)$ is prompted with the transcript and generates text
+that is parsed into an action, the ReAct pattern of interleaving reasoning and acting [@yao2023react].
+
+**Two roles.** LA-CDM [@baniharouni2025language] prompts the *same* model in two roles:
+
+* the **hypothesis agent** maps the state to a hypothesis and a verbal confidence,
+  $\text{HA}_\theta(s_k) = (h_k, c_k)$, $h_k \in \mathcal{Y}$, $c_k \in \{0, \dots, 10\}$;
+* the **decision agent** maps the state plus the HA's output to an action,
+  $a_k \sim \pi_\theta(\cdot \mid s_k, h_k, c_k)$.
+
+**LoRA.** Fine-tuning all weights of a 7–8B model is expensive, so a low-rank update is learned for each
+adapted weight matrix [@hu2022lora]:
+
+$$
+W' = W + \tfrac{\alpha}{r} B A, \qquad B \in \mathbb{R}^{d \times r},\; A \in \mathbb{R}^{r \times k},\; r \ll \min(d,k).
+$$
+
+With $r = 8$ on the attention and MLP projections, only a few million parameters train. In LA-CDM both
+roles share one adapter, so a gradient step for either role moves both.
+
+# Slide 9 — The three training objectives and the cyclic schedule
+
+**1. Hypothesis generation (supervised fine-tuning).** On recorded states, minimise the token-level
+cross-entropy of the target text "Hypothesis: $y$":
+$\mathcal{L}_{\text{SFT}}(\theta) = -\sum_{j} \log p_\theta(w_j \mid s, w_{<j})$.
+
+**2. Decision making (GRPO).** The DA's episode reward is
+
+$$
+R_{\text{DA}} = \underbrace{\mathbb{1}[\hat y = y]}_{\text{diagnosis}} + \underbrace{\mathbb{1}[\text{valid format}]}_{\text{format}} - \lambda \sum_{t \in T} \tilde c(t),
+\qquad \sum_{t \in \mathcal{T}} \tilde c(t) = 1,
+$$
+
+so ordering every test cancels a correct diagnosis at $\lambda = 1$ (in our runs, e.g. CT
+$\tilde c = 0.128$, MRI $0.478$, blood count $0.007$).
+
+**Group Relative Policy Optimization** [@shao2024deepseekmath] removes the learned critic of PPO. For each
+prompt (patient) it samples a group of $G$ episodes $\{\tau_1, \dots, \tau_G\}$, scores them, and uses the
+within-group comparison as the advantage:
+
+$$
+\hat A_g = \frac{r_g - \operatorname{mean}(r_{1:G})}{\operatorname{std}(r_{1:G})}
+\quad\text{(original)} \qquad \text{or} \qquad \hat A_g = r_g - \operatorname{mean}(r_{1:G}) \quad\text{(Dr. GRPO)}.
+$$
+
+The policy is updated with a clipped surrogate and a KL penalty to a reference policy:
+
+$$
+\mathcal{J}(\theta) = \mathbb{E}\Big[\tfrac{1}{G}\sum_g \tfrac{1}{|\tau_g|}\sum_{j} \min\big(\rho_{g,j} \hat A_g,\; \operatorname{clip}(\rho_{g,j}, 1-\epsilon, 1+\epsilon)\hat A_g\big)\Big] - \beta\, \mathrm{KL}(\pi_\theta \,\|\, \pi_{\text{ref}}),
+\quad \rho_{g,j} = \frac{\pi_\theta(w_{g,j} \mid \cdot)}{\pi_{\theta_{\text{old}}}(w_{g,j} \mid \cdot)}.
+$$
+
+Dividing by $|\tau_g|$ and by the group standard deviation introduces length and difficulty biases;
+the "length-unbiased" variant we use drops these normalisations [@liu2025understanding]. Two consequences
+matter later: (i) only *differences within a group* produce gradient, and (ii) with small $G$ an action that
+is rarely sampled is rarely compared.
+
+**3. Confidence calibration (GRPO with a proper scoring rule).** The HA's confidence $c \in (0,1)$ (the 0–10
+scale, rescaled and clipped) is rewarded with the **logarithmic score**
+
+$$
+R_{\text{conf}} = \begin{cases}\log c & h = y \\ \log(1 - c) & h \neq y.\end{cases}
+$$
+
+If the hypothesis is right with probability $q$, the expected reward is $q \log c + (1-q)\log(1-c)$, whose
+derivative $q/c - (1-q)/(1-c)$ vanishes only at $c = q$. The score is **strictly proper**: the optimal
+report is the true probability of being right, i.e. a calibrated confidence.
+
+**Cyclic schedule.** The three objectives are optimised in blocks of 100 steps (DA → HA SFT → confidence),
+a form of block-coordinate optimisation that avoids balancing three losses with weights and, according to
+the LA-CDM authors, trains more stably than optimising them simultaneously.
+
+# Slide 10 — Reading LA-CDM's results
+
+* **Mean per-class accuracy, micro-F1, macro-F1.** Micro-F1 equals overall accuracy for single-label
+  multi-class problems; macro-F1 averages per-class F1 and, like mean per-class accuracy, weights the rare
+  diverticulitis class equally.
+* **Test cost** is the mean dollar price of the tests ordered per patient.
+* **SFT on all tests** sees the complete record and needs no search; it is an *upper reference* for
+  diagnostic knowledge, and its cost is the price of ordering everything.
+* **Zero-shot / ReAct** baselines use the untrained model with the same tools.
+
+# Slide 11 — LDTL: a frozen diagnoser and a planner trained by distribution matching
+
+LDTL [@shen2026ldtl] treats the sequence of tests as a **latent trajectory**. The ideal target would be the
+posterior over trajectories that lead to the correct diagnosis, which is intractable, so it uses an
+**action-level approximation**:
+
+1. Fine-tune a diagnostic agent $D_\psi$ on complete records and freeze it.
+2. At a state $s$, for every candidate test $a$, compute the gain the diagnoser assigns to the truth:
+   $G_\psi(s, a) = \log p_\psi(y \mid s, a, o_a) - \log p_\psi(y \mid s)$.
+3. Turn the gains into a soft target with a temperature, $q(a \mid s) \propto \exp\big(G_\psi(s,a)/\tau\big)$.
+4. Train the planner $\pi_\phi$ to minimise $\sum_k \mathrm{KL}\big(q(\cdot \mid s_k) \,\|\, \pi_\phi(\cdot \mid s_k)\big)$.
+
+$G_\psi$ uses the *true* label and the *recorded* result, so it is a hindsight, single-sample estimate of how
+informative a test is for this patient; $\tau \to 0$ recovers "pick the most informative test", larger
+$\tau$ spreads mass. At test time the planner needs neither label nor results. Compared with RL, this is
+supervised distribution matching: dense, low-variance, and free of a cost-reward trade-off (LDTL reports
+steps rather than dollars). The frozen diagnoser also decides when to stop using its confidence.
+
+# Slide 12 — The random-planner control
+
+A **random planner** with the same number of steps is the natural control for "does the search matter?":
+any accuracy it reaches is due to the diagnoser plus the *amount* of information, not its selection. LDTL's
+random planner (84.8%) already exceeds the number reported for LA-CDM (81.3%), although that comparison
+mixes LDTL's overall accuracy with LA-CDM's mean per-class accuracy. We ran the same control inside our own
+system in H1 (slide 18).
+
+# Slide 14 — Study design: pre-registration and model selection
+
+* **Pre-registration.** Before a result existed, each hypothesis was written with its comparison, its
+  statistic and its decision rule ("supported if the 95% CI of the difference lies entirely above 0").
+  This prevents choosing the analysis after seeing the data (the "garden of forking paths").
+* **Model selection on validation only.** Each run is validated every 100 steps on all 240 validation
+  patients (4 rollouts each); the best checkpoint by a fixed rule is tested once. Test-set selection would
+  bias the reported accuracy upward.
+* **Paired design.** Every system is evaluated on the *same* 240 test patients, so differences are
+  estimated within patient, which removes patient difficulty from the variance.
+
+# Slide 15 — Why GRPO learned to fail, and the fixes
+
+With group-relative advantages, the learning signal is $r_g - \bar r$. Suppose all four rollouts end with an
+invalid action (reward 0 for diagnosis and format) but they ordered different tests before failing. If
+invalid episodes are still charged for tests, the rewards are $-\lambda \sum \tilde c$, so the rollout that
+failed **first** (ordered nothing) has the highest reward and a positive advantage. Normalised within the
+group, this tiny cost difference becomes a full-strength gradient towards failing early, and the policy
+collapses. Removing the cost for invalid episodes makes all-failed groups give $\hat A_g = 0$ (no signal)
+rather than a harmful one. The parser fix (accepting "Complete Blood Count (CBC)") removed the most common
+source of error messages, and the **collapse guard** stops a run when $\geq 95\%$ of validation episodes are
+undiagnosed.
+
+# Slide 16 — Confidence intervals for one accuracy
+
+A single accuracy $\hat p$ on $n = 240$ patients carries a **Wilson score interval** [@wilson1927]:
+
+$$
+\frac{\hat p + \frac{z^2}{2n} \pm z\sqrt{\frac{\hat p(1-\hat p)}{n} + \frac{z^2}{4n^2}}}{1 + \frac{z^2}{n}}, \qquad z = 1.96,
+$$
+
+which, unlike the normal (Wald) interval, has close to nominal coverage near 0 or 1 and never leaves
+$[0,1]$. A published number "lies within our interval" means it is consistent with our estimate at the 5%
+level; it is a check of agreement, not a proof of equality.
+
+# Slide 17 — Comparing two systems on the same patients
+
+* **Exact McNemar test** [@mcnemar1947]. For paired binary outcomes, only discordant patients carry
+  information: $b$ = A right/B wrong, $c$ = A wrong/B right. Under $H_0$ (equal accuracy),
+  $b \sim \text{Binomial}(b + c, \tfrac12)$, giving an exact two-sided p-value. Example: "18 vs 2" is
+  $b + c = 20$ discordant patients split 18:2.
+* **Paired bootstrap CI.** Resample the 240 patients with replacement 2,000 times, recompute the accuracy
+  *difference* on each resample, and take the 2.5th and 97.5th percentiles. Resampling patients (not
+  systems separately) preserves the pairing.
+* **Paired permutation test** for cost and test counts. Under $H_0$ the two systems' values for a patient
+  are exchangeable, so randomly swapping them within each patient generates the null distribution of the
+  mean difference.
+* **Holm correction** [@holm1979]. With $m$ tests in a family, sort the p-values
+  $p_{(1)} \le \dots \le p_{(m)}$ and reject $H_{(i)}$ while $p_{(i)} \le \alpha/(m - i + 1)$. It controls
+  the family-wise error rate at $\alpha$ and is uniformly more powerful than Bonferroni.
+* **Detectable effect.** With 240 patients and typical discordance, a paired difference must be roughly
+  4–7 points before its 95% CI excludes zero; smaller true effects are likely to be called "not significant".
+
+# Slide 18 — H1 as a counterfactual intervention
+
+H1 keeps the diagnoser fixed and intervenes on the *search* only. For each test patient we take the number of
+tests $k$ the DA ordered and replace its choices with $k$ tests drawn uniformly from those available,
+then let the same HA read the result. Holding $k$ fixed matches the *quantity* of information, so the
+difference "DA's tests − random tests" estimates the value of the DA's *selection*. The arms "no tests" and
+"all tests" bracket it: the first measures what the history alone supports, the second the diagnoser's
+ceiling given everything.
+
+# Slide 19 — Two adapters, a frozen module, and deferral
+
+Both adapters sit on one frozen Llama-3-8B; the HA adapter is activated for HA turns and the DA adapter for
+DA turns. Freezing the HA turns a **non-stationary** two-player learning problem (the DA chases a moving
+HA, the HA trains on whatever the DA produces) into a **stationary** one for the DA. **Defer** is a
+post-hoc decision rule: the episode's diagnosis is replaced with $h_K$, the HA's final hypothesis; the
+DA's role shrinks to choosing tests and when to stop.
+
+# Slide 20 — Training the HA on partial views, and scoring it by token probabilities
+
+**Partial-observation augmentation.** At test time the HA must diagnose from *incomplete* records whose
+composition depends on the DA. Training on several views of each patient (history only, all tests, two
+random subsets; 7,676 rows) teaches $p(y \mid \text{any subset of results})$, which makes the HA robust to
+whatever subset a DA collects. This is the same principle as feature dropout or masked training.
+
+**Scoring by label likelihood.** Instead of parsing free text, we compute
+
+$$
+p(y \mid s) = \frac{\exp \ell_y}{\sum_{y'} \exp \ell_{y'}}, \qquad \ell_y = \log p_\theta(\text{tokens of } y \mid s, \text{“Hypothesis:”}),
+$$
+
+i.e. a softmax over the four label continuations. This removes format errors, gives every HA (including the
+zero-shot model) a comparable probability, and supplies the confidence used for calibration metrics.
+
+# Slide 21 — Calibration and discrimination of confidence
+
+* **Expected calibration error** [@guo2017calibration]. Bin predictions by confidence into $M = 10$ bins
+  $B_m$ and average the gap between accuracy and confidence:
+  $\mathrm{ECE} = \sum_m \tfrac{|B_m|}{n}\,\big|\operatorname{acc}(B_m) - \operatorname{conf}(B_m)\big|$.
+* **AUROC of confidence** (slide 26): treat "the HA is right" as the positive class and its
+  confidence as the score. AUROC is the probability that a randomly chosen right answer receives a higher
+  confidence than a randomly chosen wrong one: it measures whether confidence *ranks* errors, independently
+  of calibration.
+
+# Slide 22 — H3: training against a fixed HA, and the belief reward
+
+**H3a** uses the original reward with the frozen HA in the loop (the algorithm in the paper). **H3b** adds a
+term for the HA's final probability of the true disease, $R' = R_{\text{DA}} + \eta\, p_h(y \mid s_K)$. The
+intent is credit assignment: a test earns reward if it moves the diagnoser toward the truth. In
+reinforcement-learning terms this is reward shaping with an intermediate signal; unless it is written as a
+**potential-based** shaping term ($F = \gamma\Phi(s') - \Phi(s)$), it changes which policies are optimal
+and can be exploited.
+
+# Slide 23 — Reading the accuracy–cost plane
+
+Each system is a point (cost, accuracy). A system that is at least as accurate and cheaper *dominates*
+another; the non-dominated set is the Pareto front. H3a's claim is a paired accuracy difference whose CI
+contains 0 together with a paired cost difference whose permutation test (Holm-corrected over the family)
+is significant: "equal accuracy, lower cost", not "better".
+
+# Slide 24 — Specification gaming by the belief reward
+
+The belief term pays for *any* increase in $p_h(y)$. After the history the frozen HA is often already fairly
+sure, so a CT typically raises $p_h(y)$ by less than its reward cost (0.128), while a cheap panel
+(e.g. blood count, 0.007) raises it a little for almost nothing. Summed over several cheap tests the
+belief gain can exceed one CT's net value, so the reward-maximising policy collects weak evidence instead
+of decisive evidence: the reward was satisfied in a way the designer did not intend (specification gaming,
+a form of Goodhart's law). The test-mix table shows the behavioural signature: CT 67% → 2%.
+
+# Slide 25 — A contrastive hypothesis agent
+
+Following contrastive language models [@kwok2026clm], the HA becomes a **dual encoder**:
+
+* a frozen LLM maps the HA prompt to its last-token hidden state $e_s \in \mathbb{R}^{4096}$ and each label
+  text "Final diagnosis: $d$" to $e_d$;
+* two heads $f, g$ (two residual MLP blocks each) map them to a shared space, $u = f(e_s)$, $v_d = g(e_d)$,
+  both $\ell_2$-normalised, $u, v_d \in \mathbb{R}^{512}$;
+* scores are scaled cosines, $\text{logit}_d = \exp(\kappa)\, u^\top v_d$, with a learned temperature $\kappa$.
+
+The heads are trained with **InfoNCE** [@oord2018cpc], here a softmax cross-entropy over the four diseases:
+
+$$
+\mathcal{L} = -\log \frac{\exp(\exp(\kappa)\, u^\top v_y)}{\sum_{d \in \mathcal{Y}} \exp(\exp(\kappa)\, u^\top v_d)},
+$$
+
+which pulls the record towards its true disease and pushes it away from the others, as in CLIP
+[@radford2021clip]. Because the LLM is frozen, embeddings can be cached and only the ~7M-parameter heads
+learn, which makes **online updates** cheap. In the joint arm, after every DA step the heads take one AdamW
+step on that step's HA records (labelled with the true disease) mixed with 32 replayed training rows;
+**experience replay** limits catastrophic forgetting when the online data distribution drifts.
+
+# Slide 26 — Non-inferiority, ensembles and confidence bounds
+
+* **Non-inferiority (H4a).** Instead of asking "is B better than A?", we ask "is B not worse than A by more
+  than a margin $\delta$?". With $\delta = 3$ points, B is non-inferior if the lower bound of the 95% CI of
+  $\text{acc}_B - \text{acc}_A$ is above $-3$.
+* **Deep ensembles** [@lakshminarayanan2017ensembles]. Train $K = 10$ sets of heads on bootstrap resamples
+  with different seeds; average their probabilities $\bar p_d$ and take the spread $s_d$. Bounds
+  $\text{LCB}_d = \bar p_d - 2 s_d$, $\text{UCB}_d = \bar p_d + 2 s_d$ define a **decisive** prediction when
+  $\text{LCB}(\text{top}) > \text{UCB}(\text{runner-up})$. Ensembling mostly captures epistemic uncertainty and
+  usually improves calibration; whether the bounds rank errors better than the plain confidence is measured
+  with AUROC (0.936 vs 0.933: no).
+* **Probability averaging** of different HAs is the simplest ensemble; it helps only when members make
+  *different* errors, which the fine-tuned HA and the CLM HA (same backbone, 235/240 agreement) do not.
+
+# Slide 27 — Who should decide: deferral as a decision rule
+
+Defer is a special case of **learning to defer / selective prediction**: route the final decision to the
+component that is more accurate. Its value per system is tested with the exact McNemar test on the patients
+where the DA and the HA disagree, decomposed as
+
+* **overrode** — the HA was right and the DA's diagnosis differed (defer wins);
+* **corrected** — the HA was wrong and the DA's diagnosis was right (defer loses).
+
+Seven systems were tested with Holm correction. A secondary rule, deferring only when the HA's confidence
+exceeded a validation-chosen threshold, collapsed to "always defer" because the HA was rarely less accurate.
+
+# Slide 28 — Ablation by hiding an input
+
+The **hidden-HA** ablation computes the HA after every test (so its answer from the DA's tests can be
+scored) but removes its messages from the DA's prompt. Comparing the DA's accuracy with and without the
+message measures **reliance**: how much the trained DA depends on that input at inference. It does not
+measure what a DA could learn without an HA, because the DA was trained with the message present; the
+missing input is out of distribution. The A7 ablation (a DA *trained* without any HA) answers that.
+
+# Slide 29 — The composite system and why training to defer hurt
+
+**H3a + defer** composes two fixed components chosen before testing: H3a's DA for the search, the frozen HA
+for the label. **H3c** builds deferral into training, so the DA's reward depends only on whether the HA is
+right at the moment it stops. This weakens the DA's credit-assignment signal: its own diagnosis tokens no
+longer affect reward, and many rollouts in a group reach the same HA answer, so advantages are often zero.
+A plausible reading of the result (−4.6 vs H3a + defer) is that a DA that must name the disease builds a
+better internal model of the case and therefore searches better.
+
+# Slide 30 — Why longer training converges on skipping tests
+
+With $R = \mathbb{1}[\text{correct}] + \mathbb{1}[\text{format}] - \lambda \sum \tilde c$, a policy's
+expected reward is (ignoring format)
+
+$$
+\mathbb{E}[R] \approx \text{acc} - \lambda \,\mathbb{E}\Big[\sum_{t \in T} \tilde c(t)\Big].
+$$
+
+A test is worth adding only if it raises accuracy by more than its cost in accuracy units: one CT
+($\tilde c = 0.128$, $\lambda = 1$) must buy **≈ 13 points** of accuracy. With the frozen HA at ≈ 78% from the
+history alone and ≈ 88% with the DA's tests, the ≈ 10-point gain costs about one CT, so a policy that orders
+nothing earns at least as much reward. GRPO is doing its job: it finds the reward-optimal behaviour, which is
+not the clinically desirable one. Two practical consequences:
+
+* **Better diagnosers lower the value of information** (the EVI of slide 4 shrinks), so the optimal testing
+  policy of a cost-sensitive DA depends on the HA it is paired with.
+* **Accuracy-only checkpoint selection is blind** to this change; adding a behavioural constraint (≥ 0.5
+  tests per patient) was gamed with cheap panels. Selection should look at tests ordered and cost as well.
+
+# Slide 31 — Path dependence: why a cheaper CT was not used more
+
+If the cost argument were complete, halving $\lambda$ (CT ≈ 6 accuracy points) should make CT *more*
+attractive. Instead H3d never ordered it. A sampling argument explains how this can happen. Let $p$ be the
+current probability that a rollout orders CT for a given patient. A group of $G = 4$ contains at least one CT
+rollout with probability $1 - (1-p)^4$; when $p$ is small early in training (e.g. $p = 0.05$ gives ≈ 19%),
+most groups never compare CT against alternatives. When a CT rollout is sampled, it gets a positive
+advantage only if it beats the group mean, i.e. only when it changes the diagnosis and its competitors were
+wrong. Each update pushes probability toward whatever wins *within the sampled groups*, so the policy can
+lock into a cheap-panel strategy before it explores CT enough to learn its value. This is the classic
+**exploration problem** of on-policy RL with small groups; remedies include more rollouts per prompt,
+entropy or exploration bonuses for informative tests, and several seeds per configuration.
+
+# Slide 32 — External validation
+
+The 152 published case reports test **transportability**: the fixed systems are run once, without tuning,
+on data from outside MIMIC. Paired comparisons against the baseline use the same statistics as on MIMIC.
+Two caveats bound the interpretation: the set is small (wide CIs), and it is probably easier (radiology
+reports name the diagnosis for 37% of patients, a form of label leakage), so the claim is "generalises at
+least as well", not "better".
+
+# Slides 33–35 — Summary, limitations and variance
+
+* **Run-to-run variance.** RL fine-tuning is noisy: an accidental repeat of steps 100–700 differed from the
+  original by up to ~11 validation points at the same step. With one run per configuration, differences of
+  a few points between configurations cannot be attributed to the intervention. Several seeds and reporting
+  the mean and spread across seeds would separate the two.
+* **Validation vs test decoding.** Validation samples four rollouts at high temperature; test decodes
+  near-greedily (temperature 0.01). Validation accuracy is therefore systematically lower; only the ranking
+  of checkpoints is used.
+* **Single-site data.** All MIMIC patients come from one hospital system; the external set is small.
+
+# References {.unnumbered}
+
+::: {#refs}
+:::

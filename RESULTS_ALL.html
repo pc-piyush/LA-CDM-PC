@@ -1,0 +1,1365 @@
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml" lang="en" xml:lang="en"><head>
+
+<meta charset="utf-8">
+<meta name="generator" content="quarto-1.9.37">
+
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=yes">
+
+
+<title>results_all</title>
+<style>
+/* Default styles provided by pandoc.
+** See https://pandoc.org/MANUAL.html#variables-for-html for config info.
+*/
+code{white-space: pre-wrap;}
+span.smallcaps{font-variant: small-caps;}
+div.columns{display: flex; gap: min(4vw, 1.5em);}
+div.column{flex: auto; overflow-x: auto;}
+div.hanging-indent{margin-left: 1.5em; text-indent: -1.5em;}
+ul.task-list{list-style: none;}
+ul.task-list li input[type="checkbox"] {
+  width: 0.8em;
+  margin: 0 0.8em 0.2em -1em; /* quarto-specific, see https://github.com/quarto-dev/quarto-cli/issues/4556 */ 
+  vertical-align: middle;
+}
+</style>
+
+
+<script src="RESULTS_ALL_files/libs/clipboard/clipboard.min.js"></script>
+<script src="RESULTS_ALL_files/libs/quarto-html/quarto.js" type="module"></script>
+<script src="RESULTS_ALL_files/libs/quarto-html/tabsets/tabsets.js" type="module"></script>
+<script src="RESULTS_ALL_files/libs/quarto-html/popper.min.js"></script>
+<script src="RESULTS_ALL_files/libs/quarto-html/tippy.umd.min.js"></script>
+<script src="RESULTS_ALL_files/libs/quarto-html/anchor.min.js"></script>
+<link href="RESULTS_ALL_files/libs/quarto-html/tippy.css" rel="stylesheet">
+<link href="RESULTS_ALL_files/libs/quarto-html/quarto-syntax-highlighting-7f8f88aac4f3542376d5c11b86a4c14d.css" rel="stylesheet" id="quarto-text-highlighting-styles">
+<script src="RESULTS_ALL_files/libs/bootstrap/bootstrap.min.js"></script>
+<link href="RESULTS_ALL_files/libs/bootstrap/bootstrap-icons.css" rel="stylesheet">
+<link href="RESULTS_ALL_files/libs/bootstrap/bootstrap-138a6193a3bd40baf1e627da441a4734.min.css" rel="stylesheet" append-hash="true" id="quarto-bootstrap" data-mode="light">
+
+
+</head>
+
+<body class="fullcontent quarto-light">
+
+<div id="quarto-content" class="page-columns page-rows-contents page-layout-article">
+
+<main class="content" id="quarto-document-content">
+
+
+
+
+<section id="threshold-aware-rewards-for-la-cdm-all-experiments-and-results" class="level1">
+<h1>Threshold-aware rewards for LA-CDM: all experiments and results</h1>
+<p>CAI6734 project. This document describes every experiment we ran, the choices we made and why, and the results. It also compares them with the original LA-CDM paper and with a classmate’s reproduction (Omer, <code>github.com/OmerKahveci03/LA-CDM-FORK</code>).</p>
+<p>All numbers are on the 240-patient MIMIC-IV-Ext-CDM test split. Only aggregate results appear here, as the PhysioNet data use agreement requires.</p>
+<hr>
+<section id="summary" class="level2">
+<h2 class="anchored" data-anchor-id="summary">Summary</h2>
+<ul>
+<li><strong>Question.</strong> LA-CDM charges a fixed price for each diagnostic test. We replaced that price with a reward based on the classic Pauker–Kassirer testing thresholds: a test is rewarded when the patient’s current probability of disease falls inside that test’s “testing window”, and penalized otherwise.</li>
+<li><strong>Rounds 1–2</strong> looked like a clear win. The threshold variants beat our LA-CDM baseline by about 10–12 macro-F1 points, and never collapsed (0 of 26 runs), while the baseline collapsed in 3 of 6. A collapsed run is one that stops giving any diagnosis.</li>
+<li><strong>Omer’s fork</strong> showed that our baseline was weakened by two problems unrelated to the reward design: a strict action parser that rejected Llama’s formatting, and test costs charged to failed episodes. With both fixed, his single LA-CDM run on Llama 3 8B reached 85.4% accuracy.</li>
+<li><strong>Round 3</strong> fixed both problems and added validation-based checkpoint selection. Against the fixed baseline (A_fix):
+<ul>
+<li>Collapse still happened in every reward type except D: A 3/4, A_fix 1/4, B 1/4, D 0/4.</li>
+<li>Among runs that trained successfully, the threshold test reward (B) was 4–5 points better than A_fix on matched seeds. This was not significant after correction (macro-F1 p = 0.048 raw, 0.14 Holm).</li>
+<li>Severity weighting and shaping (D) added nothing.</li>
+</ul></li>
+<li><strong>Conclusion.</strong> Most of the advantage we saw in rounds 1–2 came from protection against a failure mode that has a simpler fix. A small benefit of the threshold reward on successful runs is plausible but not established. Our absolute numbers (best run 73.8% accuracy) stay below the paper (~81%) and Omer’s run (85.4%).</li>
+</ul>
+<hr>
+</section>
+<section id="background-la-cdm" class="level2">
+<h2 class="anchored" data-anchor-id="background-la-cdm">1. Background: LA-CDM</h2>
+<p>LA-CDM (Bani-Harouni et al., ICLR 2026) trains one language model to diagnose emergency patients with abdominal pain into one of four conditions: appendicitis, cholecystitis, diverticulitis or pancreatitis. The model plays two roles:</p>
+<ul>
+<li>the <strong>hypothesis agent</strong> states the most likely diagnosis and a confidence (0–10);</li>
+<li>the <strong>decision agent</strong> either requests one of 12 tests (7 lab panels, CT, MRI, radiograph, ultrasound, physical exam) or gives the final diagnosis.</li>
+</ul>
+<p>Training cycles through three 100-step phases: 1. decision-agent reinforcement learning (GRPO); 2. hypothesis-agent supervised fine-tuning; 3. confidence calibration.</p>
+<p>GRPO plays out 8 attempts (rollouts) per patient and reinforces the attempts that score above the group average.</p>
+<p><strong>LA-CDM’s decision-agent reward:</strong> - +1 for a correct diagnosis; - +1 for a correctly formatted episode; - minus a fixed cost for each test ordered (a CT always costs the same, whatever the patient’s state).</p>
+<hr>
+</section>
+<section id="our-method" class="level2">
+<h2 class="anchored" data-anchor-id="our-method">2. Our method</h2>
+<section id="idea" class="level3">
+<h3 class="anchored" data-anchor-id="idea">2.1 Idea</h3>
+<p>Pauker and Kassirer (1980): a test is worth ordering only when the probability of disease lies between a lower threshold P_t and an upper threshold P_tt. - Below P_t, a result cannot change the decision not to treat. - Above P_tt, the decision to treat is already made.</p>
+<p>The window depends on: - the test’s sensitivity (s) and false-positive rate (f = 1 − specificity); - the harm of treating a patient who does not have the disease, relative to missing the disease (h = H/N); - the test’s own harm or cost (T).</p>
+<pre><code>P_t  = (f·h + T) / (s + f·h)
+P_tt = ((1−f)·h − T) / ((1−f)·h + (1−s))</code></pre>
+<p>We checked the formulas against a published worked example (s = 0.90, spec = 0.85, h = 0.1, T = 0.02 gives P_t = 0.038 and P_tt = 0.351).</p>
+</section>
+<section id="components" class="level3">
+<h3 class="anchored" data-anchor-id="components">2.2 Components</h3>
+<table class="caption-top table">
+<colgroup>
+<col style="width: 33%">
+<col style="width: 33%">
+<col style="width: 33%">
+</colgroup>
+<thead>
+<tr class="header">
+<th>Component</th>
+<th>What we built</th>
+<th>Why</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>Patient-state model</td>
+<td>Calibrated multinomial logistic regression estimating p(diagnosis | history + tests revealed so far). Features: TF-IDF of the history and imaging text, robust z-scores of lab values, and a “revealed” flag per test. Each training patient appears 16 times with different subsets of tests revealed. L2 strength chosen and temperature-scaled on validation.</td>
+<td>The reward needs “how sure should the doctor be right now” at every step. A simple, calibrated, separately trained model gives a stable estimate that the policy cannot game. Partial-information copies let it score any state the agent can reach.</td>
+</tr>
+<tr class="even">
+<td>Test characteristics</td>
+<td>Sensitivity and specificity per (test, disease), estimated by 5-fold cross-fitting on train: a test counts as “positive for d” if revealing it raises p(d).</td>
+<td>No published values exist for “this lab panel as text, for this disease”. Cross-fitting avoids scoring patients the model was trained on.</td>
+</tr>
+<tr class="odd">
+<td>Harm values</td>
+<td>h = 0.25–0.35 per disease. T = 0.1 × LA-CDM’s own test cost.</td>
+<td>Judgment calls, kept in one file (<code>configs/threshold/params.yaml</code>). Reusing LA-CDM’s costs ties T to the baseline’s prices.</td>
+</tr>
+<tr class="even">
+<td>Multi-class rule</td>
+<td>A test is justified if its window contains p(d) for at least one disease (“any”)</td>
+<td>With four diseases, a test can matter for a non-leading diagnosis.</td>
+</tr>
+<tr class="odd">
+<td>Test reward</td>
+<td>+0.05 for each test ordered inside its window, −0.05 outside, −0.1 for diagnosing while a still-available test was justified (“premature stop”)</td>
+<td>Each test is judged by the patient’s state when it was ordered, not by a fixed price. Small magnitudes keep diagnosis correctness the dominant term.</td>
+</tr>
+<tr class="even">
+<td>Severity weighting</td>
+<td>A wrong or missing diagnosis costs −0.5 × weight (1.0 / 1.5 / 2.0 for uncomplicated / local complication / organ dysfunction). Severity is estimated from lab values (creatinine, platelets, WBC, BUN) and complication words in imaging reports.</td>
+<td>Missing a perforated appendix is worse than missing a mild case. The rules are proxies for BISAP, the Tokyo grades and the Hinchey stage, not validated scores.</td>
+</tr>
+<tr class="odd">
+<td>Shaping</td>
+<td>0.2 × [log p(true diagnosis | final state) − log p(true diagnosis | no tests)]</td>
+<td>A bonus for tests that moved the state model toward the right answer. With one advantage per trajectory this collapses to rewarding the final probability.</td>
+</tr>
+<tr class="even">
+<td>Advantage scaling</td>
+<td><code>scale_rewards=false</code> for variants with severity weights</td>
+<td>GRPO divides by the group’s standard deviation, which would cancel per-patient weights.</td>
+</tr>
+</tbody>
+</table>
+</section>
+<section id="variants" class="level3">
+<h3 class="anchored" data-anchor-id="variants">2.3 Variants</h3>
+<table class="caption-top table">
+<colgroup>
+<col style="width: 25%">
+<col style="width: 25%">
+<col style="width: 25%">
+<col style="width: 25%">
+</colgroup>
+<thead>
+<tr class="header">
+<th>Variant</th>
+<th>Diagnosis term</th>
+<th>Test term</th>
+<th>Other</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><strong>A</strong></td>
+<td>LA-CDM (+1 / 0)</td>
+<td>LA-CDM flat cost</td>
+<td>baseline</td>
+</tr>
+<tr class="even">
+<td><strong>A_fix</strong> (round 3)</td>
+<td>LA-CDM</td>
+<td>LA-CDM flat cost, but <strong>no cost when the episode ends without a diagnosis</strong></td>
+<td>fixed baseline</td>
+</tr>
+<tr class="odd">
+<td><strong>B</strong></td>
+<td>LA-CDM</td>
+<td>threshold reward</td>
+<td></td>
+</tr>
+<tr class="even">
+<td><strong>C</strong></td>
+<td>severity-weighted miss penalty</td>
+<td>threshold reward</td>
+<td>unscaled advantages</td>
+</tr>
+<tr class="odd">
+<td><strong>D</strong></td>
+<td>severity-weighted miss penalty</td>
+<td>threshold reward</td>
+<td>+ shaping, unscaled advantages</td>
+</tr>
+</tbody>
+</table>
+<p>Plus two versions of the severity rules for C and D: - <strong>orig:</strong> keyword search over imaging reports with no negation handling; - <strong>neg:</strong> negation-aware, explained under round 2.</p>
+<hr>
+</section>
+</section>
+<section id="setup-common-to-all-rounds" class="level2">
+<h2 class="anchored" data-anchor-id="setup-common-to-all-rounds">3. Setup common to all rounds</h2>
+<table class="caption-top table">
+<colgroup>
+<col style="width: 25%">
+<col style="width: 25%">
+<col style="width: 25%">
+<col style="width: 25%">
+</colgroup>
+<thead>
+<tr class="header">
+<th>Setting</th>
+<th>Our choice</th>
+<th>Paper / Omer</th>
+<th>Why</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>Model</td>
+<td>Meta-Llama-3-8B-Instruct (UFRC’s shared copy, tokenizer fixed to end turns with <code>&lt;\|eot_id\|&gt;</code>), LoRA r = 8</td>
+<td>Paper: Qwen 2.5 (plus an earlier Llama version). Omer: Llama 3 8B</td>
+<td>Qwen is not allowed on UF HiPerGator.</td>
+</tr>
+<tr class="even">
+<td>Data</td>
+<td>MIMIC-IV-Ext-CDM, stratified split 1,920 / 240 / 240 (seed 269). History summaries written by the same Llama model.</td>
+<td>Paper: same dataset, summaries from its own model</td>
+<td>All variants share the same data, so comparisons within this study are fair. Absolute numbers are not directly comparable with the paper’s.</td>
+</tr>
+<tr class="odd">
+<td>Training budget</td>
+<td><strong>900 steps</strong> (3 full cycles of the 300-step schedule), identical for every run</td>
+<td>Paper: full schedule (2 epochs over the training set)</td>
+<td>GPU budget, and a fixed budget keeps the method comparison fair. Runs must end on whole cycles.</td>
+</tr>
+<tr class="even">
+<td>Seeds</td>
+<td>2 (round 1), then 4 per variant (269–272)</td>
+<td>Paper: not compared here. Omer: 1 run</td>
+<td>Run-to-run variation turned out to be the largest effect in the study.</td>
+</tr>
+<tr class="odd">
+<td>Evaluation</td>
+<td>Full test split, 1 trajectory per patient, undiagnosed patients counted as wrong</td>
+<td>Same metrics</td>
+<td></td>
+</tr>
+<tr class="even">
+<td>Hardware</td>
+<td>1 × B200 GPU per run (HiPerGator), vLLM 0.9.2, TRL 0.15.2</td>
+<td></td>
+<td>B200 is the only HiPerGator GPU with enough memory, and it needed newer libraries than LA-CDM pins.</td>
+</tr>
+</tbody>
+</table>
+<p>Metrics: - macro-F1 (each disease weighted equally) and accuracy; - tests and USD cost per patient; - <strong>justified share</strong> (fraction of tests ordered inside their window); - <strong>premature-stop rate</strong>; - miss rate among severe patients; - <strong>collapse:</strong> more than 50% of test patients left without a diagnosis.</p>
+<hr>
+</section>
+<section id="round-1-first-comparison-2-seeds-original-severity-rules" class="level2">
+<h2 class="anchored" data-anchor-id="round-1-first-comparison-2-seeds-original-severity-rules">4. Round 1: first comparison (2 seeds, original severity rules)</h2>
+<p><strong>Setup.</strong> A, B, C, D × seeds 269 and 270, 900 steps each; severity rules without negation handling.</p>
+<p><strong>Results.</strong> - One of the two A runs (seed 269) collapsed to 0% accuracy. - B, C and D beat the remaining A run by 5–8 macro-F1 points.</p>
+<p><strong>Problem found.</strong> The severity rules flagged about 65% of test patients as complicated, far more than is clinically plausible. Imaging keyword matching treated negated or hypothetical mentions as findings: “no abscess or perforation”, “evaluate for perforation”. Two patterns (“pericholecystic fluid”, “peripancreatic fluid”) are also common in uncomplicated disease. The “severity weighting” in C and D was therefore close to a uniform 1.5× miss penalty.</p>
+<p><strong>Choice.</strong> We wrote negation-aware rules (“neg”): - ignore negated, hypothetical and resolved findings, and the reason-for-exam section; - narrow the two broad patterns.</p>
+<p>We kept the old rules (“orig”) so that C and D could be compared before and after the fix. Under “neg”, about 35% of patients are flagged.</p>
+<hr>
+</section>
+<section id="round-2-4-seeds-both-severity-versions-28-runs" class="level2">
+<h2 class="anchored" data-anchor-id="round-2-4-seeds-both-severity-versions-28-runs">5. Round 2: 4 seeds, both severity versions (28 runs)</h2>
+<p><strong>Setup.</strong> - Experiment “neg”: A, B, C, D × 4 seeds. - Experiment “orig”: C, D × 4 seeds. A and B don’t use severity, so they are shared with “neg”. - 900 steps; the final adapter was evaluated (no checkpoint selection).</p>
+<p><strong>Results</strong> (mean over runs that didn’t collapse):</p>
+<table class="caption-top table">
+<thead>
+<tr class="header">
+<th>Variant</th>
+<th>Macro-F1</th>
+<th>Accuracy</th>
+<th>Tests / patient</th>
+<th>Cost / patient</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>A (2 of 4 seeds valid)</td>
+<td>0.585</td>
+<td>0.535</td>
+<td>1.82</td>
+<td>$902</td>
+</tr>
+<tr class="even">
+<td>B</td>
+<td>0.693</td>
+<td>0.648</td>
+<td>1.41</td>
+<td>$1,316</td>
+</tr>
+<tr class="odd">
+<td>C_neg</td>
+<td>0.687</td>
+<td>0.674</td>
+<td>1.76</td>
+<td>$1,378</td>
+</tr>
+<tr class="even">
+<td>D_neg</td>
+<td>0.701</td>
+<td>0.682</td>
+<td>1.52</td>
+<td>$1,321</td>
+</tr>
+<tr class="odd">
+<td>C_orig</td>
+<td><strong>0.742</strong></td>
+<td><strong>0.715</strong></td>
+<td>1.63</td>
+<td>$1,390</td>
+</tr>
+<tr class="even">
+<td>D_orig</td>
+<td>0.677</td>
+<td>0.658</td>
+<td>1.45</td>
+<td>$1,290</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Findings.</strong> - <strong>Collapse.</strong> A collapsed in 3 of 6 runs across rounds 1–2; the threshold variants in 0 of 26 (Fisher p ≈ 0.004). - Collapsed runs left 238–240 of 240 patients undiagnosed. - Even the best A run left 59 patients undiagnosed, while being 69% accurate on those it diagnosed. - <strong>Size of the gap.</strong> The threshold variants beat valid A by about 10–12 macro-F1 points, and 19 of 20 threshold runs scored above the best A run. - <strong>Severity and shaping added nothing measurable</strong> (B vs C vs D: p &gt; 0.25). - <strong>C_orig scored best, probably by accident.</strong> Its faulty severity rules amounted to a larger, nearly uniform miss penalty (about −0.75 instead of −0.5). A stronger miss penalty may be what helps. - <strong>Cost trade-off.</strong> Threshold variants cost about $400–480 more per patient: fewer tests, but more expensive ones (more imaging). - <strong>Premature stops</strong> stayed around 50% in every variant.</p>
+<p>At this point the conclusion looked like “threshold rewards beat LA-CDM”. The next section explains why that was premature.</p>
+<section id="the-same-runs-at-step-600" class="level3">
+<h3 class="anchored" data-anchor-id="the-same-runs-at-step-600">5.1 The same runs at step 600</h3>
+<p>Omer’s best LA-CDM result came at step 600, with accuracy falling afterwards. So we also evaluated the saved step-600 checkpoints of all 24 round-2 runs, with the same strict parser as at step 900. This is exploratory: step 600 was chosen from Omer’s run, not by our own validation.</p>
+<p>Means over runs that didn’t collapse, at step 600 and (from the round-2 table) at step 900:</p>
+<table class="caption-top table">
+<colgroup>
+<col style="width: 12%">
+<col style="width: 12%">
+<col style="width: 12%">
+<col style="width: 12%">
+<col style="width: 12%">
+<col style="width: 12%">
+<col style="width: 12%">
+<col style="width: 12%">
+</colgroup>
+<thead>
+<tr class="header">
+<th>Variant</th>
+<th>Macro-F1 at 600</th>
+<th>at 900</th>
+<th>Accuracy at 600</th>
+<th>at 900</th>
+<th>Undiagnosed at 600</th>
+<th>Tests at 600</th>
+<th>Cost at 600</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>A (2 of 4 valid at 600)</td>
+<td>0.500</td>
+<td>0.585</td>
+<td>0.483</td>
+<td>0.535</td>
+<td>29.6%</td>
+<td>1.94</td>
+<td>$864</td>
+</tr>
+<tr class="even">
+<td>B</td>
+<td>0.657</td>
+<td>0.693</td>
+<td>0.627</td>
+<td>0.648</td>
+<td>20.9%</td>
+<td>1.54</td>
+<td>$1,362</td>
+</tr>
+<tr class="odd">
+<td>C_neg</td>
+<td>0.679</td>
+<td>0.687</td>
+<td>0.667</td>
+<td>0.674</td>
+<td>14.8%</td>
+<td>1.82</td>
+<td>$1,420</td>
+</tr>
+<tr class="even">
+<td>D_neg</td>
+<td>0.649</td>
+<td>0.701</td>
+<td>0.610</td>
+<td>0.682</td>
+<td>23.2%</td>
+<td>1.60</td>
+<td>$1,307</td>
+</tr>
+<tr class="odd">
+<td>C_orig</td>
+<td><strong>0.692</strong></td>
+<td><strong>0.742</strong></td>
+<td><strong>0.677</strong></td>
+<td><strong>0.715</strong></td>
+<td>15.5%</td>
+<td>1.75</td>
+<td>$1,436</td>
+</tr>
+<tr class="even">
+<td>D_orig</td>
+<td>0.649</td>
+<td>0.677</td>
+<td>0.622</td>
+<td>0.658</td>
+<td>21.8%</td>
+<td>1.57</td>
+<td>$1,312</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li><strong>Every variant was better at step 900 than at 600</strong>: macro-F1 1–8 points lower at 600 (A −8.5, D_neg −5.2, C_orig −5.0, B −3.6, D_orig −2.8, C_neg −0.8). Omer’s early peak does not appear in our setup. The likely reason: his run had both fixes, while round 2 still used the strict parser and charged costs to failed episodes, so our runs were still improving at step 600.</li>
+<li><strong>A had already collapsed by step 600</strong> in 2 of 4 seeds (269: 97% undiagnosed; 272: 100%). No threshold run had collapsed (0 of 20).</li>
+<li><strong>The ranking is the same as at step 900:</strong> C_orig and C_neg on top, A last.</li>
+<li><strong>Undiagnosed patients (15–30%, almost all format errors) explain most of the gap</strong> to the paper. Accuracy on diagnosed patients is 0.78–0.80 for the threshold variants (0.69 for A).</li>
+<li>These step-900 figures are from the round-2 summary table. No paired test of step 600 vs 900 was run.</li>
+</ul>
+<hr>
+</section>
+</section>
+<section id="what-omers-fork-showed" class="level2">
+<h2 class="anchored" data-anchor-id="what-omers-fork-showed">6. What Omer’s fork showed</h2>
+<p>Omer, working on the same course setup, diagnosed the same collapse and found two causes:</p>
+<ol type="1">
+<li><strong>Llama formats its actions differently from Qwen.</strong> It writes <code>**Action:**</code> in bold, often skips the <code>Thought:</code> line, and asks for “Complete Blood Count (CBC)”. LA-CDM’s strict regular-expression parser rejects all three, so the episode ends with no diagnosis.</li>
+<li><strong>Test costs are charged to failed episodes.</strong> When all 8 rollouts for a patient fail, the one that failed <em>before ordering any test</em> has the highest (least negative) reward. GRPO therefore teaches the model to fail early. This is exactly the A collapse.</li>
+</ol>
+<p>With both fixed, his single LA-CDM run on Llama 3 8B reached <strong>85.4% accuracy and 0.840 macro-F1 at step 600</strong>. Accuracy then declined with further training, as the agent stopped ordering tests.</p>
+<p><strong>What this meant for us.</strong> Our baseline A was handicapped by problems that the threshold reward happens to avoid: it never makes a failed rollout the best one. So “threshold beats LA-CDM” might only mean “threshold avoids a bug”. The fair question became: <strong>does the threshold reward still help against a fixed baseline?</strong></p>
+<p>Credit: both problems were identified in Omer’s fork. Our round-3 code was written independently from that description.</p>
+<hr>
+</section>
+<section id="round-3-fixed-baseline-16-runs" class="level2">
+<h2 class="anchored" data-anchor-id="round-3-fixed-baseline-16-runs">7. Round 3: fixed baseline (16 runs)</h2>
+<section id="changes-and-why" class="level3">
+<h3 class="anchored" data-anchor-id="changes-and-why">7.1 Changes and why</h3>
+<table class="caption-top table">
+<colgroup>
+<col style="width: 33%">
+<col style="width: 33%">
+<col style="width: 33%">
+</colgroup>
+<thead>
+<tr class="header">
+<th>Change</th>
+<th>Detail</th>
+<th>Why</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>Lenient action parser (all variants)</td>
+<td>Accepts bold or code markup, a missing <code>Thought:</code>, any letter case, and a value on the next line. Also accepts “Name (ABBR)” or “ABBR (Name)”, but only when the result is a listed test or disease: bare abbreviations (“CBC”) and synonyms (“acute appendicitis”) are still rejected.</td>
+<td>Fixes problem 1 without rewarding answers that don’t follow the instructions. We record how often the lenient parser rescued a turn.</td>
+</tr>
+<tr class="even">
+<td>A_fix</td>
+<td>No test cost for episodes that end without a diagnosis</td>
+<td>Fixes problem 2 and isolates its effect (A vs A_fix).</td>
+</tr>
+<tr class="odd">
+<td>Validation-based checkpoint selection</td>
+<td>Validation every 100 steps; the adapter with the best validation macro-F1 is the one evaluated</td>
+<td>Rounds 1–2 evaluated the last step. Omer’s peak at step 600 suggested the last step is not the best. Selecting on validation (never on test) is the principled fix.</td>
+</tr>
+<tr class="even">
+<td>Bug fix</td>
+<td>Validation metrics were previously added only to the logs and not returned by <code>evaluate()</code>, so they could not drive checkpoint selection</td>
+<td>Needed for the previous row.</td>
+</tr>
+<tr class="odd">
+<td>Collapse guard</td>
+<td>Stop a run if more than 50% of validation patients are undiagnosed at 2 evaluations in a row</td>
+<td>Saves GPU time on runs that won’t recover.</td>
+</tr>
+<tr class="even">
+<td>End reason per episode</td>
+<td>diagnosis / format_error / max_steps / max_length</td>
+<td>Shows <em>why</em> patients go undiagnosed.</td>
+</tr>
+<tr class="odd">
+<td>Variants</td>
+<td>A, A_fix, B, D_neg × 4 seeds, 900 steps. C dropped (no better than B or D in round 2). D kept as the full method. B_miss (B with a −0.75 miss penalty) prepared but not run.</td>
+<td>Focus on the deciding comparison: threshold vs A_fix.</td>
+</tr>
+<tr class="even">
+<td>Statistics</td>
+<td>Exact McNemar per matched seed, paired permutation tests over patients (10,000), Fisher’s exact test on collapse counts, Holm correction within each test family, Wilson intervals; seed-level reporting</td>
+<td>Paired designs use the fact that every run sees the same 240 patients. Holm controls for multiple comparisons. Seed-level reporting exposes run-to-run variation.</td>
+</tr>
+<tr class="odd">
+<td>Primary analysis</td>
+<td>Collapsed runs <strong>included</strong> (collapse is an outcome of the reward); runs without collapse as a pre-stated secondary analysis</td>
+<td>Excluding failures would flatter whichever method fails.</td>
+</tr>
+</tbody>
+</table>
+</section>
+<section id="results-all-runs" class="level3">
+<h3 class="anchored" data-anchor-id="results-all-runs">7.2 Results: all runs</h3>
+<p>Means over 4 seeds:</p>
+<table class="caption-top table">
+<colgroup>
+<col style="width: 11%">
+<col style="width: 11%">
+<col style="width: 11%">
+<col style="width: 11%">
+<col style="width: 11%">
+<col style="width: 11%">
+<col style="width: 11%">
+<col style="width: 11%">
+<col style="width: 11%">
+</colgroup>
+<thead>
+<tr class="header">
+<th>Variant</th>
+<th>Collapsed</th>
+<th>Accuracy</th>
+<th>Macro-F1</th>
+<th>Tests / patient</th>
+<th>Cost / patient</th>
+<th>Justified share</th>
+<th>Premature stop</th>
+<th>Missed severe</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>A</td>
+<td><strong>3 / 4</strong></td>
+<td>0.176</td>
+<td>0.195</td>
+<td>1.16</td>
+<td>$465</td>
+<td>0.48</td>
+<td>0.16</td>
+<td>0.81</td>
+</tr>
+<tr class="even">
+<td>A_fix</td>
+<td>1 / 4</td>
+<td>0.546</td>
+<td>0.574</td>
+<td>1.62</td>
+<td>$1,133</td>
+<td>0.57</td>
+<td>0.44</td>
+<td>0.48</td>
+</tr>
+<tr class="odd">
+<td>B</td>
+<td>1 / 4</td>
+<td>0.608</td>
+<td>0.648</td>
+<td>1.48</td>
+<td>$1,325</td>
+<td>0.65</td>
+<td>0.46</td>
+<td>0.39</td>
+</tr>
+<tr class="even">
+<td>D</td>
+<td><strong>0 / 4</strong></td>
+<td>0.627</td>
+<td>0.654</td>
+<td>1.81</td>
+<td>$1,409</td>
+<td>0.62</td>
+<td>0.50</td>
+<td>0.35</td>
+</tr>
+</tbody>
+</table>
+<p>Per-seed accuracy:</p>
+<table class="caption-top table">
+<thead>
+<tr class="header">
+<th>Seed</th>
+<th>A</th>
+<th>A_fix</th>
+<th>B</th>
+<th>D</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>269</td>
+<td>0.600</td>
+<td>0.583</td>
+<td><em>0.279</em></td>
+<td>0.633</td>
+</tr>
+<tr class="even">
+<td>270</td>
+<td><em>0.104</em></td>
+<td><em>0.263</em></td>
+<td><strong>0.738</strong></td>
+<td>0.646</td>
+</tr>
+<tr class="odd">
+<td>271</td>
+<td><em>0.000</em></td>
+<td>0.721</td>
+<td>0.704</td>
+<td>0.633</td>
+</tr>
+<tr class="even">
+<td>272</td>
+<td><em>0.000</em></td>
+<td>0.617</td>
+<td>0.713</td>
+<td>0.596</td>
+</tr>
+</tbody>
+</table>
+<p><em>Italic</em> = collapsed run.</p>
+<p><strong>Observations.</strong> - <strong>Fixing cost-on-failure reduced collapse (3/4 → 1/4) but did not remove it.</strong> That difference is not significant (Fisher p = 0.49). - <strong>A threshold variant collapsed for the first time</strong> (B, seed 269). Pooling all rounds, threshold runs collapsed 1 of 34 times vs A_fix’s 1 of 4 (p = 0.20). The round-2 “threshold prevents collapse” result was largely a comparison against the broken baseline. - <strong>Collapse is now a formatting failure.</strong> Collapsed runs end almost every episode in <code>format_error</code>; none end by running out of steps or tokens. The lenient parser rescued about 10% of patients per run, but even in runs that didn’t collapse, 12–22% of patients still end in a format error. - <strong>The pooled paired tests looked strongly in favor of the threshold variants</strong>: B +6.3 accuracy and D +8.1, both p_holm ≈ 0.0004. These are <strong>misleading</strong>. They treat the patients as the only source of randomness and hold the trained models fixed. The advantage comes mostly from which seeds collapsed: A_fix at seed 270, offset partly by B at seed 269. Seed by seed, B wins 2 of 4 (differences −30, +48, −2, +10) and D wins 2 of 4 (+5, +38, −9, −2).</p>
+</section>
+<section id="results-runs-that-didnt-collapse-secondary-analysis" class="level3">
+<h3 class="anchored" data-anchor-id="results-runs-that-didnt-collapse-secondary-analysis">7.3 Results: runs that didn’t collapse (secondary analysis)</h3>
+<table class="caption-top table">
+<colgroup>
+<col style="width: 10%">
+<col style="width: 10%">
+<col style="width: 10%">
+<col style="width: 10%">
+<col style="width: 10%">
+<col style="width: 10%">
+<col style="width: 10%">
+<col style="width: 10%">
+<col style="width: 10%">
+<col style="width: 10%">
+</colgroup>
+<thead>
+<tr class="header">
+<th>Variant</th>
+<th>Runs</th>
+<th>Accuracy</th>
+<th>Macro-F1</th>
+<th>Undiagnosed</th>
+<th>Accuracy when diagnosed</th>
+<th>Tests</th>
+<th>Cost</th>
+<th>Justified share</th>
+<th>Missed severe</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>A</td>
+<td>1</td>
+<td>0.600</td>
+<td>0.628</td>
+<td>19.2%</td>
+<td>0.742</td>
+<td>2.04</td>
+<td>$889</td>
+<td>0.49</td>
+<td>0.34</td>
+</tr>
+<tr class="even">
+<td>A_fix</td>
+<td>3</td>
+<td>0.640</td>
+<td>0.656</td>
+<td>16.7%</td>
+<td>0.767</td>
+<td>1.68</td>
+<td>$1,228</td>
+<td>0.58</td>
+<td>0.38</td>
+</tr>
+<tr class="odd">
+<td><strong>B</strong></td>
+<td>3</td>
+<td><strong>0.718</strong></td>
+<td><strong>0.730</strong></td>
+<td><strong>12.2%</strong></td>
+<td><strong>0.818</strong></td>
+<td>1.50</td>
+<td>$1,350</td>
+<td><strong>0.66</strong></td>
+<td><strong>0.29</strong></td>
+</tr>
+<tr class="even">
+<td>D</td>
+<td>4</td>
+<td>0.627</td>
+<td>0.654</td>
+<td>19.8%</td>
+<td>0.782</td>
+<td>1.82</td>
+<td>$1,409</td>
+<td>0.62</td>
+<td>0.35</td>
+</tr>
+</tbody>
+</table>
+<p>Paired tests, using only seeds where both runs didn’t collapse:</p>
+<table class="caption-top table">
+<colgroup>
+<col style="width: 16%">
+<col style="width: 16%">
+<col style="width: 16%">
+<col style="width: 16%">
+<col style="width: 16%">
+<col style="width: 16%">
+</colgroup>
+<thead>
+<tr class="header">
+<th>Comparison</th>
+<th>Seeds</th>
+<th>Accuracy diff</th>
+<th>p (raw / Holm)</th>
+<th>Macro-F1 diff</th>
+<th>p (raw / Holm)</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>B vs A_fix</td>
+<td>271, 272</td>
+<td>+4.0</td>
+<td>0.12 / 0.37</td>
+<td>+5.1</td>
+<td>0.048 / 0.14</td>
+</tr>
+<tr class="even">
+<td>D vs A_fix</td>
+<td>269, 271, 272</td>
+<td>−1.9</td>
+<td>0.40 / 0.80</td>
+<td>−0.9</td>
+<td>0.67 / 1.0</td>
+</tr>
+<tr class="odd">
+<td>A vs A_fix</td>
+<td>269</td>
+<td>+1.7</td>
+<td>0.76 / 0.80</td>
+<td>+1.9</td>
+<td>0.68 / 1.0</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Interpretation.</strong> - <strong>B.</strong> Better than A_fix by about 8 points on average, but by only <strong>4–5 points when matched by seed</strong>. B’s best seed (270) has no A_fix partner, and A_fix’s weakest kept seed (269) has no B partner. The gain comes from: - fewer undiagnosed patients (12% vs 17%); - higher accuracy when it does diagnose (0.82 vs 0.77); - more tests inside their window (66% vs 58%) and fewer tests overall; - at about $120 more per patient.</p>
+<p>The macro-F1 difference is nominally significant (p = 0.048) but not after Holm correction, and it rests on two seed pairs, one of which is a tie. - <strong>D.</strong> No better than A_fix. Adding severity weighting and shaping to B costs about 8 points relative to B, and D orders the most tests. Severe patients do not benefit: on level-2 patients (only 11), D’s accuracy is 0.48 vs B’s 0.64. - <strong>A vs A_fix.</strong> When the paper’s reward trains successfully, it matches A_fix. The two baselines differ in how often they collapse, not in quality when they work. - <strong>Premature stops</strong> stay around 50% in every variant. No reward changed them.</p>
+<hr>
+</section>
+</section>
+<section id="comparison-with-the-la-cdm-paper-and-omers-run" class="level2">
+<h2 class="anchored" data-anchor-id="comparison-with-the-la-cdm-paper-and-omers-run">8. Comparison with the LA-CDM paper and Omer’s run</h2>
+<table class="caption-top table">
+<colgroup>
+<col style="width: 16%">
+<col style="width: 16%">
+<col style="width: 16%">
+<col style="width: 16%">
+<col style="width: 16%">
+<col style="width: 16%">
+</colgroup>
+<thead>
+<tr class="header">
+<th>Source</th>
+<th>Model</th>
+<th>Training</th>
+<th>Selection</th>
+<th>Accuracy</th>
+<th>Macro-F1</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>LA-CDM paper</td>
+<td>Qwen 2.5</td>
+<td>full schedule</td>
+<td>paper’s protocol</td>
+<td>~0.81</td>
+<td>~0.81</td>
+</tr>
+<tr class="even">
+<td>LA-CDM paper (earlier Llama version)</td>
+<td>Llama</td>
+<td>full schedule</td>
+<td>paper’s protocol</td>
+<td>–</td>
+<td>0.774</td>
+</tr>
+<tr class="odd">
+<td>Omer (LA-CDM, both fixes)</td>
+<td>Llama 3 8B</td>
+<td>1 run, reported at step 600</td>
+<td>step 600</td>
+<td><strong>0.854</strong></td>
+<td><strong>0.840</strong></td>
+</tr>
+<tr class="even">
+<td>Ours, round 2: A (valid seeds)</td>
+<td>Llama 3 8B</td>
+<td>900 steps</td>
+<td>last step</td>
+<td>0.535</td>
+<td>0.585</td>
+</tr>
+<tr class="odd">
+<td>Ours, round 2: best variant (C_orig)</td>
+<td>Llama 3 8B</td>
+<td>900 steps</td>
+<td>last step</td>
+<td>0.715</td>
+<td>0.742</td>
+</tr>
+<tr class="even">
+<td>Ours, round 2: C_orig at step 600</td>
+<td>Llama 3 8B</td>
+<td>600 steps</td>
+<td>fixed step (Omer’s)</td>
+<td>0.677</td>
+<td>0.692</td>
+</tr>
+<tr class="odd">
+<td>Ours, round 3: A_fix (all / no collapse)</td>
+<td>Llama 3 8B</td>
+<td>900 steps</td>
+<td>validation</td>
+<td>0.546 / 0.640</td>
+<td>0.574 / 0.656</td>
+</tr>
+<tr class="even">
+<td>Ours, round 3: B (all / no collapse)</td>
+<td>Llama 3 8B</td>
+<td>900 steps</td>
+<td>validation</td>
+<td>0.608 / 0.718</td>
+<td>0.648 / 0.730</td>
+</tr>
+<tr class="odd">
+<td>Ours, best single run (B, seed 270)</td>
+<td>Llama 3 8B</td>
+<td>900 steps</td>
+<td>validation</td>
+<td>0.738</td>
+<td>0.730</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Why our numbers are lower:</strong> - <strong>Undiagnosed patients account for most of the gap.</strong> Our accuracy <em>on diagnosed patients</em> is 0.77–0.82, close to Omer’s 85%. Every variant still leaves 12–20% of patients undiagnosed through format errors, and these count as wrong. - <strong>Shorter training.</strong> 900 steps vs the paper’s full schedule. - <strong>Different model and summaries.</strong> Llama 3 8B instead of Qwen 2.5, and history summaries written by Llama. - <strong>One run vs four.</strong> Omer reports one run at a well-performing step. We average four seeds, including collapsed ones. Our best single run (0.738) is the fairer comparison, and it is still about 12 points lower. - <strong>Parser coverage.</strong> Our lenient parser deliberately accepts only listed names. If Omer’s parser accepts more variants (abbreviations alone, synonyms), it would leave fewer patients undiagnosed. We have not compared the two parsers directly.</p>
+<hr>
+</section>
+<section id="conclusions" class="level2">
+<h2 class="anchored" data-anchor-id="conclusions">9. Conclusions</h2>
+<ol type="1">
+<li><strong>Most of the round-2 advantage was protection against a failure mode.</strong> The threshold reward never makes a failed, test-free rollout the best one, so it avoided the collapse that LA-CDM’s cost-on-failure caused. Once that is fixed, the large gap disappears.</li>
+<li><strong>A small benefit of the threshold test reward (B) on successful runs is plausible but not established</strong>: +4–5 points on matched seeds, p = 0.14 after correction. B also orders tests that fit the thresholds better, and fewer of them, at a higher USD cost.</li>
+<li><strong>Severity weighting and potential shaping (C, D) did not help</strong> in any round.</li>
+<li><strong>Training collapse is the largest source of variation</strong> in this setup and affects every reward type. It now shows up as formatting failure, not as the cost-driven early stopping seen before.</li>
+<li><strong>Absolute performance is below the paper and Omer’s run</strong>, mainly because of undiagnosed patients.</li>
+</ol>
+</section>
+<section id="limitations" class="level2">
+<h2 class="anchored" data-anchor-id="limitations">10. Limitations</h2>
+<ul>
+<li>4 seeds per variant. Seed variation dominates, so 2–3 matched pairs without collapse give little statistical power.</li>
+<li>One dataset, four diagnoses, 240 test patients (about 26 diverticulitis, 11 at severity level 2).</li>
+<li>Fixed budget of 900 steps. The ranking may differ with full training.</li>
+<li>The thresholds depend on judgment calls (harm ratios) and on test characteristics derived from the state model, not from published sensitivities. The severity levels are proxies.</li>
+<li>One advantage per trajectory: GRPO cannot credit individual tests, which blurs the per-test signal.</li>
+<li>Rounds 1–2 evaluated the last step, while round 3 used validation selection, so round-to-round comparisons mix in that difference.</li>
+<li>The secondary analysis that excludes collapsed runs conditions on an outcome and favors variants whose failures were excluded.</li>
+</ul>
+</section>
+<section id="what-would-settle-the-question" class="level2">
+<h2 class="anchored" data-anchor-id="what-would-settle-the-question">11. What would settle the question</h2>
+<ol type="1">
+<li><strong>More seeds for B and A_fix only</strong> (at least 4 more each). This gives more matched pairs without collapse, plus a usable estimate of each reward’s collapse rate.</li>
+<li><strong>Look at what the model writes in format-error episodes</strong> (on HiPerGator only). If those are reasonable answers, a broader parser would reduce undiagnosed patients for every variant, and would likely close much of the gap with the paper and Omer.</li>
+<li><strong>Run B_miss</strong> (B with a −0.75 miss penalty) to test whether C_orig’s round-2 edge came from a larger uniform miss penalty.</li>
+<li><strong>Train longer than 900 steps.</strong> The round-2 step-600 checkpoints (section 5.1) were worse than step 900 for every variant, so these runs were probably still improving at step 900. Validation selection over a longer run would show where performance peaks under our setup.</li>
+</ol>
+<hr>
+</section>
+<section id="appendix-where-things-are" class="level2">
+<h2 class="anchored" data-anchor-id="appendix-where-things-are">Appendix: where things are</h2>
+<table class="caption-top table">
+<colgroup>
+<col style="width: 50%">
+<col style="width: 50%">
+</colgroup>
+<thead>
+<tr class="header">
+<th>What</th>
+<th>Where</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>Methods, run guide, issues table</td>
+<td><code>docs/THRESHOLD_PIPELINE.md</code></td>
+</tr>
+<tr class="even">
+<td>Round-3 run steps</td>
+<td><code>RUN_ROUND3.md</code></td>
+</tr>
+<tr class="odd">
+<td>Project handoff (rounds 1–2, plan)</td>
+<td><code>Handoff.MD</code></td>
+</tr>
+<tr class="even">
+<td>Round-3 tables (all runs)</td>
+<td><code>results/</code> (<code>results.psv</code>, <code>per_run.psv</code>, <code>by_severity.psv</code>, <code>seeds.psv</code>, <code>variants.psv</code>, <code>tests.psv</code>)</td>
+</tr>
+<tr class="odd">
+<td>Round-3 tables (no collapsed runs)</td>
+<td><code>results/eval_r3_nocollapse/</code></td>
+</tr>
+<tr class="even">
+<td>Round-2 step-600 tables</td>
+<td><code>results/eval_compare_checkpoint-600/</code></td>
+</tr>
+<tr class="odd">
+<td>Reward code</td>
+<td><code>src/reward_function/threshold_reward.py</code>, <code>src/reward_function/test_cost_reward.py</code></td>
+</tr>
+<tr class="even">
+<td>Parser and end reasons</td>
+<td><code>src/environment/environment.py</code></td>
+</tr>
+<tr class="odd">
+<td>Checkpoint selection, collapse guard</td>
+<td><code>src/train.py</code>, <code>src/trainer/callbacks.py</code>, <code>src/trainer/cdm_grpo_trainer.py</code></td>
+</tr>
+<tr class="even">
+<td>Statistics</td>
+<td><code>scripts/threshold/s05_analyze_eval.py</code>, <code>scripts/threshold/s06_stats.py</code></td>
+</tr>
+</tbody>
+</table>
+</section>
+</section>
+
+</main>
+<!-- /main column -->
+<script id="quarto-html-after-body" type="application/javascript">
+  window.document.addEventListener("DOMContentLoaded", function (event) {
+    const icon = "";
+    const anchorJS = new window.AnchorJS();
+    anchorJS.options = {
+      placement: 'right',
+      icon: icon
+    };
+    anchorJS.add('.anchored');
+    const isCodeAnnotation = (el) => {
+      for (const clz of el.classList) {
+        if (clz.startsWith('code-annotation-')) {                     
+          return true;
+        }
+      }
+      return false;
+    }
+    const onCopySuccess = function(e) {
+      // button target
+      const button = e.trigger;
+      // don't keep focus
+      button.blur();
+      // flash "checked"
+      button.classList.add('code-copy-button-checked');
+      var currentTitle = button.getAttribute("title");
+      button.setAttribute("title", "Copied!");
+      let tooltip;
+      if (window.bootstrap) {
+        button.setAttribute("data-bs-toggle", "tooltip");
+        button.setAttribute("data-bs-placement", "left");
+        button.setAttribute("data-bs-title", "Copied!");
+        tooltip = new bootstrap.Tooltip(button, 
+          { trigger: "manual", 
+            customClass: "code-copy-button-tooltip",
+            offset: [0, -8]});
+        tooltip.show();    
+      }
+      setTimeout(function() {
+        if (tooltip) {
+          tooltip.hide();
+          button.removeAttribute("data-bs-title");
+          button.removeAttribute("data-bs-toggle");
+          button.removeAttribute("data-bs-placement");
+        }
+        button.setAttribute("title", currentTitle);
+        button.classList.remove('code-copy-button-checked');
+      }, 1000);
+      // clear code selection
+      e.clearSelection();
+    }
+    const getTextToCopy = function(trigger) {
+      const outerScaffold = trigger.parentElement.cloneNode(true);
+      const codeEl = outerScaffold.querySelector('code');
+      for (const childEl of codeEl.children) {
+        if (isCodeAnnotation(childEl)) {
+          childEl.remove();
+        }
+      }
+      return codeEl.innerText;
+    }
+    const clipboard = new window.ClipboardJS('.code-copy-button:not([data-in-quarto-modal])', {
+      text: getTextToCopy
+    });
+    clipboard.on('success', onCopySuccess);
+    if (window.document.getElementById('quarto-embedded-source-code-modal')) {
+      const clipboardModal = new window.ClipboardJS('.code-copy-button[data-in-quarto-modal]', {
+        text: getTextToCopy,
+        container: window.document.getElementById('quarto-embedded-source-code-modal')
+      });
+      clipboardModal.on('success', onCopySuccess);
+    }
+      var localhostRegex = new RegExp(/^(?:http|https):\/\/localhost\:?[0-9]*\//);
+      var mailtoRegex = new RegExp(/^mailto:/);
+        var filterRegex = new RegExp('/' + window.location.host + '/');
+      var isInternal = (href) => {
+          return filterRegex.test(href) || localhostRegex.test(href) || mailtoRegex.test(href);
+      }
+      // Inspect non-navigation links and adorn them if external
+     var links = window.document.querySelectorAll('a[href]:not(.nav-link):not(.navbar-brand):not(.toc-action):not(.sidebar-link):not(.sidebar-item-toggle):not(.pagination-link):not(.no-external):not([aria-hidden]):not(.dropdown-item):not(.quarto-navigation-tool):not(.about-link)');
+      for (var i=0; i<links.length; i++) {
+        const link = links[i];
+        if (!isInternal(link.href)) {
+          // undo the damage that might have been done by quarto-nav.js in the case of
+          // links that we want to consider external
+          if (link.dataset.originalHref !== undefined) {
+            link.href = link.dataset.originalHref;
+          }
+        }
+      }
+    function tippyHover(el, contentFn, onTriggerFn, onUntriggerFn) {
+      const config = {
+        allowHTML: true,
+        maxWidth: 500,
+        delay: 100,
+        arrow: false,
+        appendTo: function(el) {
+            return el.parentElement;
+        },
+        interactive: true,
+        interactiveBorder: 10,
+        theme: 'quarto',
+        placement: 'bottom-start',
+      };
+      if (contentFn) {
+        config.content = contentFn;
+      }
+      if (onTriggerFn) {
+        config.onTrigger = onTriggerFn;
+      }
+      if (onUntriggerFn) {
+        config.onUntrigger = onUntriggerFn;
+      }
+      window.tippy(el, config); 
+    }
+    const noterefs = window.document.querySelectorAll('a[role="doc-noteref"]');
+    for (var i=0; i<noterefs.length; i++) {
+      const ref = noterefs[i];
+      tippyHover(ref, function() {
+        // use id or data attribute instead here
+        let href = ref.getAttribute('data-footnote-href') || ref.getAttribute('href');
+        try { href = new URL(href).hash; } catch {}
+        const id = href.replace(/^#\/?/, "");
+        const note = window.document.getElementById(id);
+        if (note) {
+          return note.innerHTML;
+        } else {
+          return "";
+        }
+      });
+    }
+    const xrefs = window.document.querySelectorAll('a.quarto-xref');
+    const processXRef = (id, note) => {
+      // Strip column container classes
+      const stripColumnClz = (el) => {
+        el.classList.remove("page-full", "page-columns");
+        if (el.children) {
+          for (const child of el.children) {
+            stripColumnClz(child);
+          }
+        }
+      }
+      stripColumnClz(note)
+      if (id === null || id.startsWith('sec-')) {
+        // Special case sections, only their first couple elements
+        const container = document.createElement("div");
+        if (note.children && note.children.length > 2) {
+          container.appendChild(note.children[0].cloneNode(true));
+          for (let i = 1; i < note.children.length; i++) {
+            const child = note.children[i];
+            if (child.tagName === "P" && child.innerText === "") {
+              continue;
+            } else {
+              container.appendChild(child.cloneNode(true));
+              break;
+            }
+          }
+          if (window.Quarto?.typesetMath) {
+            window.Quarto.typesetMath(container);
+          }
+          return container.innerHTML
+        } else {
+          if (window.Quarto?.typesetMath) {
+            window.Quarto.typesetMath(note);
+          }
+          return note.innerHTML;
+        }
+      } else {
+        // Remove any anchor links if they are present
+        const anchorLink = note.querySelector('a.anchorjs-link');
+        if (anchorLink) {
+          anchorLink.remove();
+        }
+        if (window.Quarto?.typesetMath) {
+          window.Quarto.typesetMath(note);
+        }
+        if (note.classList.contains("callout")) {
+          return note.outerHTML;
+        } else {
+          return note.innerHTML;
+        }
+      }
+    }
+    for (var i=0; i<xrefs.length; i++) {
+      const xref = xrefs[i];
+      tippyHover(xref, undefined, function(instance) {
+        instance.disable();
+        let url = xref.getAttribute('href');
+        let hash = undefined; 
+        if (url.startsWith('#')) {
+          hash = url;
+        } else {
+          try { hash = new URL(url).hash; } catch {}
+        }
+        if (hash) {
+          const id = hash.replace(/^#\/?/, "");
+          const note = window.document.getElementById(id);
+          if (note !== null) {
+            try {
+              const html = processXRef(id, note.cloneNode(true));
+              instance.setContent(html);
+            } finally {
+              instance.enable();
+              instance.show();
+            }
+          } else {
+            // See if we can fetch this
+            fetch(url.split('#')[0])
+            .then(res => res.text())
+            .then(html => {
+              const parser = new DOMParser();
+              const htmlDoc = parser.parseFromString(html, "text/html");
+              const note = htmlDoc.getElementById(id);
+              if (note !== null) {
+                const html = processXRef(id, note);
+                instance.setContent(html);
+              } 
+            }).finally(() => {
+              instance.enable();
+              instance.show();
+            });
+          }
+        } else {
+          // See if we can fetch a full url (with no hash to target)
+          // This is a special case and we should probably do some content thinning / targeting
+          fetch(url)
+          .then(res => res.text())
+          .then(html => {
+            const parser = new DOMParser();
+            const htmlDoc = parser.parseFromString(html, "text/html");
+            const note = htmlDoc.querySelector('main.content');
+            if (note !== null) {
+              // This should only happen for chapter cross references
+              // (since there is no id in the URL)
+              // remove the first header
+              if (note.children.length > 0 && note.children[0].tagName === "HEADER") {
+                note.children[0].remove();
+              }
+              const html = processXRef(null, note);
+              instance.setContent(html);
+            } 
+          }).finally(() => {
+            instance.enable();
+            instance.show();
+          });
+        }
+      }, function(instance) {
+      });
+    }
+        let selectedAnnoteEl;
+        const selectorForAnnotation = ( cell, annotation) => {
+          let cellAttr = 'data-code-cell="' + cell + '"';
+          let lineAttr = 'data-code-annotation="' +  annotation + '"';
+          const selector = 'span[' + cellAttr + '][' + lineAttr + ']';
+          return selector;
+        }
+        const selectCodeLines = (annoteEl) => {
+          const doc = window.document;
+          const targetCell = annoteEl.getAttribute("data-target-cell");
+          const targetAnnotation = annoteEl.getAttribute("data-target-annotation");
+          const annoteSpan = window.document.querySelector(selectorForAnnotation(targetCell, targetAnnotation));
+          const lines = annoteSpan.getAttribute("data-code-lines").split(",");
+          const lineIds = lines.map((line) => {
+            return targetCell + "-" + line;
+          })
+          let top = null;
+          let height = null;
+          let parent = null;
+          if (lineIds.length > 0) {
+              //compute the position of the single el (top and bottom and make a div)
+              const el = window.document.getElementById(lineIds[0]);
+              top = el.offsetTop;
+              height = el.offsetHeight;
+              parent = el.parentElement.parentElement;
+            if (lineIds.length > 1) {
+              const lastEl = window.document.getElementById(lineIds[lineIds.length - 1]);
+              const bottom = lastEl.offsetTop + lastEl.offsetHeight;
+              height = bottom - top;
+            }
+            if (top !== null && height !== null && parent !== null) {
+              // cook up a div (if necessary) and position it 
+              let div = window.document.getElementById("code-annotation-line-highlight");
+              if (div === null) {
+                div = window.document.createElement("div");
+                div.setAttribute("id", "code-annotation-line-highlight");
+                div.style.position = 'absolute';
+                parent.appendChild(div);
+              }
+              div.style.top = top - 2 + "px";
+              div.style.height = height + 4 + "px";
+              div.style.left = 0;
+              let gutterDiv = window.document.getElementById("code-annotation-line-highlight-gutter");
+              if (gutterDiv === null) {
+                gutterDiv = window.document.createElement("div");
+                gutterDiv.setAttribute("id", "code-annotation-line-highlight-gutter");
+                gutterDiv.style.position = 'absolute';
+                const codeCell = window.document.getElementById(targetCell);
+                const gutter = codeCell.querySelector('.code-annotation-gutter');
+                gutter.appendChild(gutterDiv);
+              }
+              gutterDiv.style.top = top - 2 + "px";
+              gutterDiv.style.height = height + 4 + "px";
+            }
+            selectedAnnoteEl = annoteEl;
+          }
+        };
+        const unselectCodeLines = () => {
+          const elementsIds = ["code-annotation-line-highlight", "code-annotation-line-highlight-gutter"];
+          elementsIds.forEach((elId) => {
+            const div = window.document.getElementById(elId);
+            if (div) {
+              div.remove();
+            }
+          });
+          selectedAnnoteEl = undefined;
+        };
+          // Handle positioning of the toggle
+      window.addEventListener(
+        "resize",
+        throttle(() => {
+          elRect = undefined;
+          if (selectedAnnoteEl) {
+            selectCodeLines(selectedAnnoteEl);
+          }
+        }, 10)
+      );
+      function throttle(fn, ms) {
+      let throttle = false;
+      let timer;
+        return (...args) => {
+          if(!throttle) { // first call gets through
+              fn.apply(this, args);
+              throttle = true;
+          } else { // all the others get throttled
+              if(timer) clearTimeout(timer); // cancel #2
+              timer = setTimeout(() => {
+                fn.apply(this, args);
+                timer = throttle = false;
+              }, ms);
+          }
+        };
+      }
+        // Attach click handler to the DT
+        const annoteDls = window.document.querySelectorAll('dt[data-target-cell]');
+        for (const annoteDlNode of annoteDls) {
+          annoteDlNode.addEventListener('click', (event) => {
+            const clickedEl = event.target;
+            if (clickedEl !== selectedAnnoteEl) {
+              unselectCodeLines();
+              const activeEl = window.document.querySelector('dt[data-target-cell].code-annotation-active');
+              if (activeEl) {
+                activeEl.classList.remove('code-annotation-active');
+              }
+              selectCodeLines(clickedEl);
+              clickedEl.classList.add('code-annotation-active');
+            } else {
+              // Unselect the line
+              unselectCodeLines();
+              clickedEl.classList.remove('code-annotation-active');
+            }
+          });
+        }
+    const findCites = (el) => {
+      const parentEl = el.parentElement;
+      if (parentEl) {
+        const cites = parentEl.dataset.cites;
+        if (cites) {
+          return {
+            el,
+            cites: cites.split(' ')
+          };
+        } else {
+          return findCites(el.parentElement)
+        }
+      } else {
+        return undefined;
+      }
+    };
+    var bibliorefs = window.document.querySelectorAll('a[role="doc-biblioref"]');
+    for (var i=0; i<bibliorefs.length; i++) {
+      const ref = bibliorefs[i];
+      const citeInfo = findCites(ref);
+      if (citeInfo) {
+        tippyHover(citeInfo.el, function() {
+          var popup = window.document.createElement('div');
+          citeInfo.cites.forEach(function(cite) {
+            var citeDiv = window.document.createElement('div');
+            citeDiv.classList.add('hanging-indent');
+            citeDiv.classList.add('csl-entry');
+            var biblioDiv = window.document.getElementById('ref-' + cite);
+            if (biblioDiv) {
+              citeDiv.innerHTML = biblioDiv.innerHTML;
+            }
+            popup.appendChild(citeDiv);
+          });
+          return popup.innerHTML;
+        });
+      }
+    }
+  });
+  </script>
+</div> <!-- /content -->
+
+
+
+
+</body></html>

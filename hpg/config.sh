@@ -74,6 +74,10 @@ variant_overrides() {
     C)      echo "reward_function=threshold_C training.scale_rewards=false" ;;
     D)      echo "reward_function=threshold_D training.scale_rewards=false" ;;
     B_miss) echo "reward_function=threshold_B_miss training.scale_rewards=false" ;;
+    # patient-state formats (README_STATE.md); A_fix reward
+    A_fix_s1) echo "reward_function=defaults_fix training.scale_rewards=true environment.state_format=s1" ;;
+    A_fix_s2) echo "reward_function=defaults_fix training.scale_rewards=true environment.state_format=s2" ;;
+    A_fix_s3) echo "reward_function=defaults_fix training.scale_rewards=true environment.state_format=s3" ;;
     *)      echo "unknown variant $1" >&2; return 1 ;;
   esac
 }
@@ -123,6 +127,9 @@ preflight() {
     for f in state_model.joblib thresholds.psv severity.psv; do
       [ -f "$THRESHOLD_ARTIFACTS_DIR/$f" ] || { echo "[preflight] missing $THRESHOLD_ARTIFACTS_DIR/$f (run hpg/02_reward_prep.sbatch for experiment $HPG_EXP first)" >&2; ok=0; }
     done
+  fi
+  if [[ "$v" == *_s3 ]]; then
+    [ -f "$THRESHOLD_ARTIFACTS_DIR/value_model.joblib" ] || { echo "[preflight] missing $THRESHOLD_ARTIFACTS_DIR/value_model.joblib (run hpg/50_state_mining.sbatch)" >&2; ok=0; }
   fi
   if command -v nvidia-smi >/dev/null 2>&1; then
     local gpu mem

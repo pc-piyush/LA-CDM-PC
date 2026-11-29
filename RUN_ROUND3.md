@@ -44,14 +44,14 @@ Can run at the same time as step 2.
 ```bash
 ls -d outputs/*_st900_neg/checkpoint-600 outputs/*_st900_orig/checkpoint-600 | wc -l   # expect 24
 
-HPG_EXP=neg  EVAL_CKPT=checkpoint-600 sbatch --account=$HPG_ACCOUNT --partition=hpg-b200 --time=04:00:00 --array=0-15 hpg/30_eval.sbatch
-HPG_EXP=orig EVAL_CKPT=checkpoint-600 sbatch --account=$HPG_ACCOUNT --partition=hpg-b200 --time=04:00:00 --array=0-7  hpg/30_eval.sbatch
+HPG_EXP=neg  EVAL_CKPT=checkpoint-600 sbatch --account=uf-odsri --partition=hpg-b200 --time=04:00:00 --array=0-15 hpg/30_eval.sbatch
+HPG_EXP=orig EVAL_CKPT=checkpoint-600 sbatch --account=uf-odsri --partition=hpg-b200 --time=04:00:00 --array=0-7  hpg/30_eval.sbatch
 ```
 
 After all 24 finish:
 
 ```bash
-HPG_EXP=neg ANALYZE_TAGS="neg orig" ANALYZE_LABEL=checkpoint-600 sbatch --account=$HPG_ACCOUNT hpg/40_analyze.sbatch
+HPG_EXP=neg ANALYZE_TAGS="neg orig" ANALYZE_LABEL=checkpoint-600 sbatch --account=uf-odsri hpg/40_analyze.sbatch
 # -> artifacts/threshold_neg/eval_compare_checkpoint-600/{results,per_run,by_severity,seeds,variants,tests}.psv
 ```
 
@@ -71,7 +71,7 @@ parser, validation-based checkpoint selection, best-checkpoint loading and the c
 16 long runs depend on them.
 
 ```bash
-HPG_EXP=r3 PILOT_VARIANTS="A_fix B" sbatch --account=$HPG_ACCOUNT --partition=hpg-b200 --time=04:00:00 --array=0-1 hpg/10_pilot.sbatch
+HPG_EXP=r3 PILOT_VARIANTS="A_fix B" sbatch --account=uf-odsri --partition=hpg-b200 --time=04:00:00 --array=0-1 hpg/10_pilot.sbatch
 ```
 
 Check `logs/lacdm-thr-pilot_<jobid>_{0,1}.out` and `outputs/pilot_{A_fix,B}_r3/`:

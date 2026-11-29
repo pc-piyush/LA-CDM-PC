@@ -1,0 +1,626 @@
+---
+title: "Who Should Diagnose?"
+subtitle: "Decoupling the hypothesis and decision agents in language-agent clinical decision making"
+author:
+  - Omer Kahveci
+  - Piyush Chaudhari
+  - Edward Kempa
+  - Mombo Ngu
+  - William Kieffer
+# institute: "University of Florida · CAI 6734"
+date: last-modified
+date-format: "MMMM D, YYYY"
+bibliography: references.bib
+nocite: |
+  @shao2024deepseekmath, @hu2022lora, @grattafiori2024llama3, @johnson2023mimic, @oord2018cpc, @kwok2026clm, @guo2017calibration, @mcnemar1947, @holm1979, @yao2023react
+format:
+  revealjs:
+    theme: [default, uf.scss]
+    width: 1600
+    height: 900
+    margin: 0.06
+    slide-number: c/t
+    show-slide-number: all
+    transition: fade
+    transition-speed: fast
+    embed-resources: true
+    hash-type: number
+    preview-links: false
+    citations-hover: true
+    logo: ""
+---
+
+## Roadmap {.center}
+
+:::: {.columns}
+::: {.column width="48%"}
+::: {.card}
+<div class="h">Part I · The field · 10 min</div>
+<div class="b">How well do LLMs diagnose when they must gather information?<br>Hager et al. 2024 → LA-CDM (2025/26) → LDTL (2026)</div>
+:::
+:::
+::: {.column width="4%"}
+:::
+::: {.column width="48%"}
+::: {.card .o}
+<div class="h">Part II · Our project · 20 min</div>
+<div class="b">Reproduce LA-CDM, find its bottleneck, decouple the two agents,<br>and test who should make the final call</div>
+:::
+:::
+::::
+
+<br>
+
+::: {.takeaway .blue-bar}
+One question runs through the talk: **which part of a two-agent diagnostic system actually limits it?**
+:::
+
+::: notes
+~0:30. Two parts. Part one sets up the field in three papers: the benchmark that showed LLMs fail at autonomous diagnosis, LA-CDM that trained an agent for it, and LDTL that hinted the diagnoser matters most. Part two is our project.
+:::
+
+## Before LA-CDM {.uf-section .center background-color="#0021A5"}
+
+[Part I · The field]{.kicker}
+
+How do LLMs do when *they* have to decide which tests to order?
+
+::: notes
+~0:10. Transition.
+:::
+
+## Diagnosis is a loop, not a lookup
+
+![](figs/clinician_loop.svg){width="92%" fig-align="center"}
+
+::: {.takeaway}
+Exam-style benchmarks hand the model *everything*. Real diagnosis means **choosing** what to look at next.
+:::
+
+::: notes
+~0:50. A clinician starts with the history, forms a hypothesis, orders the test that best confirms or rules it out, reads the result, updates, and stops when confident. LLMs ace licensing exams, but those give all information up front. The question is whether a model can run this loop itself.
+:::
+
+## MIMIC-CDM: a benchmark for the loop [@hager2024evaluation]
+
+:::: {.columns}
+::: {.column width="55%"}
+![](figs/cohort.png){width="100%"}
+:::
+::: {.column width="45%"}
+::: {.stats}
+::: {.stat}
+<div class="num">2,400</div><div class="lbl">ED patients with acute abdominal pain (MIMIC-IV)</div>
+:::
+::: {.stat}
+<div class="num">12</div><div class="lbl">requestable tests: exam, 7 lab panels, 4 imaging types</div>
+:::
+:::
+::: {.stats}
+::: {.stat}
+<div class="num">5,959</div><div class="lbl">radiology reports</div>
+:::
+::: {.stat}
+<div class="num">~139k</div><div class="lbl">lab results</div>
+:::
+:::
+:::
+::::
+
+::: {.takeaway .blue-bar}
+The model **requests** information through tool calls; the framework returns the real result.
+:::
+
+::: notes
+~1:00. Hager et al., Nature Medicine 2024. Built from MIMIC-IV: 2,400 patients, four diseases, class-imbalanced (diverticulitis is rare). The simulation lets the model ask for the physical exam, lab panels, or imaging, and returns the actual recorded result. This is the dataset every paper in this talk uses.
+:::
+
+## LLMs lose ground when they must gather information
+
+![](figs/hager.png){width="78%" fig-align="center"}
+
+::: {.takeaway}
+Best open 70B model: **55%** autonomous vs physicians **88–93%**.
+:::
+
+::: notes
+~1:00. Three open 70B models (Llama 2 Chat, OASST, WizardLM). Filled dots: accuracy when given all the information. Open dots: when they must request it. All drop 11–13 points. Physicians on an 80-patient subset: 87.5–92.5%. Medical fine-tuned models (Clinical Camel, Meditron) could not even complete the interactive task.
+:::
+
+## Why they fail {.center}
+
+::: {.cards}
+::: {.card}
+<div class="h">Skip the right tests</div><div class="b">Often diagnosed without abdominal imaging; no model consistently ordered guideline lab panels</div>
+:::
+::: {.card .o}
+<div class="h">Misread lab values</div><div class="b">Frequently misclassified results as low / normal / high against reference ranges</div>
+:::
+::: {.card .o}
+<div class="h">Brittle to wording & order</div><div class="b">“final” vs “primary” diagnosis, or the order of results, shifted accuracy by up to ~10–18 pts</div>
+:::
+::: {.card}
+<div class="h">More information can hurt</div><div class="b">Some pathologies scored higher with only a subset of the data</div>
+:::
+:::
+
+::: {.takeaway .blue-bar}
+Conclusion of Hager et al.: 
+
+off-the-shelf LLMs are **not ready** for autonomous clinical decision making → *train* for it.
+:::
+
+::: notes
+~1:00. Four failure modes. The important one for us: test selection and integration. The natural next step is to train a model specifically for the sequential process, which is what LA-CDM does.
+:::
+
+## LA-CDM: two agents, one model [@baniharouni2025language]
+
+![](figs/lacdm_arch.svg){width="88%" fig-align="center"}
+
+::: {.takeaway}
+The **hypothesis agent** states a belief + confidence; the **decision agent** orders a test or diagnoses. Both share weights.
+:::
+
+::: notes
+~1:10. LA-CDM (ICLR 2026). Inspired by cognitive models of clinicians. One LLM (Qwen-2.5-7B, LoRA) plays two roles. After every test, the HA writes "Hypothesis: X, Confidence: c/10". The DA reads the transcript including the HA's message and either requests a test or gives the diagnosis. Because the weights are shared, training one role changes the other.
+:::
+
+## LA-CDM training: three objectives in a cycle
+
+![](figs/cycle.svg){width="88%" fig-align="center"}
+
+<div class="center">
+<span class="eq">R<sub>DA</sub> = 𝟙[correct] + 𝟙[valid format] − Σ cost(test)</span>
+&nbsp;&nbsp;
+<span class="eq">R<sub>conf</sub> = log c if right, log(1 − c) if wrong</span>
+</div>
+
+::: {.takeaway .blue-bar}
+Costs are scaled so ordering **every** test cancels a correct diagnosis.
+:::
+
+::: notes
+~1:10. Three objectives, 100 steps each, cycled: the DA with GRPO on a reward for a correct, well-formatted diagnosis minus test cost; the HA with supervised fine-tuning on the true disease; and the HA's confidence with GRPO on a logarithmic scoring rule, which is maximised by calibrated confidence. Details of GRPO and the scoring rule are in methods.qmd, slide 9.
+:::
+
+## LA-CDM results
+
+![](figs/lacdm.png){width="70%" fig-align="center"}
+
+::: {.takeaway}
+Training lifts accuracy **+17 pts** over the zero-shot agent *and* cuts cost — but stays well below having all tests.
+:::
+
+::: notes
+~1:00. From LA-CDM v3 Table 1, with the cost reward. Mean per-class accuracy 81.3% at $1,296 per case, vs 64.5% zero-shot and 74.9% for ReAct. SFT on all test results, which sees everything, reaches 92.8% at almost $3,800. That gap is the cost of not knowing what to order — or of a weak diagnoser.
+:::
+
+## LDTL: decouple the diagnoser from the planner [@shen2026ldtl]
+
+![](figs/ldtl_arch.svg){width="92%" fig-align="center"}
+
+::: {.takeaway .blue-bar}
+Train a strong diagnoser **first**, freeze it, then teach the planner which tests most raise its belief in the truth.
+:::
+
+::: notes
+~1:10. LDTL (Shen, Liu, Song, Min; arXiv 2604.05116, 2026). Same benchmark, Llama-3-8B. Stage 1: fine-tune a diagnostic agent on complete records and freeze it. Stage 2: for each candidate test, the frozen diagnoser scores how much that test raises the log-probability of the true disease; a softmax with temperature turns these into a target distribution, and the planner minimises KL to it. The diagnoser also decides when to stop.
+:::
+
+## LDTL's surprising baseline
+
+![](figs/ldtl.png){width="66%" fig-align="center"}
+
+::: {.takeaway}
+A **random** planner with a strong diagnoser beats LA-CDM. → Is LA-CDM limited by *search* or by *diagnosis*?
+:::
+
+::: notes
+~1:00. LDTL reports 93.4% and, strikingly, that a random planner paired with its diagnoser gets 84.8%, above the 81.3% reported for LA-CDM. Caveat: LDTL compares its overall accuracy with LA-CDM's mean per-class accuracy. Still, it suggests the diagnoser matters a lot. That is the question we take into Part II. End of Part I, ~10 min.
+:::
+
+## Who should diagnose? {.uf-section .center background-color="#0021A5"}
+
+[Part II · Our project]{.kicker}
+
+Reproduce LA-CDM · locate the bottleneck · decouple the agents
+
+::: notes
+~0:10.
+:::
+
+## Our setup {.center}
+
+::: {.cards .three}
+::: {.card}
+<div class="h">Backbone</div><div class="b">Llama-3-8B-Instruct + LoRA (r = 8)<br>Qwen not available on HiPerGator</div>
+:::
+::: {.card .o}
+<div class="h">Compute</div><div class="b">2 × NVIDIA L4 per run<br>train on one, vLLM on the other<br>≈ 20 h per 700 steps</div>
+:::
+::: {.card}
+<div class="h">Data</div><div class="b">MIMIC-CDM, 1,920 / 240 / 240<br>+ 152 external case reports</div>
+:::
+:::
+
+::: {.cards .three}
+::: {.card .o}
+<div class="h">Pre-registered</div><div class="b">every hypothesis, comparison and decision rule written <b>before</b> results</div>
+:::
+::: {.card}
+<div class="h">Validation picks</div><div class="b">checkpoints chosen on validation, test run once</div>
+:::
+::: {.card .o}
+<div class="h">Paired statistics</div><div class="b">same 240 patients for every system</div>
+:::
+:::
+
+::: notes
+~0:50. Methodological reproduction with a different backbone. The discipline matters because single runs are noisy: every hypothesis had a written rule before the result existed.
+:::
+
+## Getting the reproduction to train {.center}
+
+:::: {.columns}
+::: {.column width="50%"}
+::: {.card .o}
+<div class="h">Collapse: 100% undiagnosed by step 400</div>
+<div class="b">1 · Llama asked for “Complete Blood Count <b>(CBC)</b>” → rejected → unparseable reply<br><br>2 · Failed episodes were still charged for tests → when all 4 rollouts fail, the one that fails <b>earliest</b> scores highest → GRPO learns to fail early</div>
+:::
+:::
+::: {.column width="50%"}
+::: {.card}
+<div class="h">Fixes</div>
+<div class="b">1 · Accept a listed name + bracketed abbreviation<br><br>2 · Don't charge invalid episodes (deviation from paper)<br><br>3 · Auto-stop if ≥ 95% of validation episodes undiagnosed</div>
+:::
+:::
+::::
+
+::: {.takeaway .blue-bar}
+Group-relative RL rewards *any* difference within a group — including how quickly a rollout fails.
+:::
+
+::: notes
+~1:00. Weeks 6–7. Per-episode logs showed two interacting problems. The second is a nice illustration of GRPO: advantages are relative within the group, so when every rollout fails, a tiny cost difference becomes a full-strength signal.
+:::
+
+## The reproduction matches the paper
+
+![](figs/repro.png){width="72%" fig-align="center"}
+
+::: {.takeaway}
+85.4% accuracy (84.3% per-class) at **$1,259** — the paper's 81.3% and $1,296 lie inside our 95% intervals.
+:::
+
+::: notes
+~0:50. Step 600 of the full-pass run. LA-CDM reports mean per-class accuracy, so compare 84.3 with 81.3. Zero-shot Llama scored 8.8%, almost entirely format failures. This is the baseline for everything that follows.
+:::
+
+## How we judge a difference {.center}
+
+:::: {.columns}
+::: {.column width="25%"}
+::: {.stat}
+<div class="num" style="font-size:1.3em">McNemar</div><div class="lbl">exact test on the patients two systems disagree on</div>
+:::
+:::
+::: {.column width="25%"}
+::: {.stat}
+<div class="num" style="font-size:1.3em">Bootstrap</div><div class="lbl">paired 95% CI of the accuracy difference (2,000 resamples)</div>
+:::
+:::
+::: {.column width="25%"}
+::: {.stat}
+<div class="num" style="font-size:1.3em">Permutation</div><div class="lbl">paired test for cost and test counts</div>
+:::
+:::
+::: {.column width="25%"}
+::: {.stat .hl}
+<div class="num" style="font-size:1.3em">Holm</div><div class="lbl">correction within each family of comparisons</div>
+:::
+:::
+::::
+
+<br>
+
+::: {.takeaway .blue-bar}
+With 240 patients a paired difference needs to be roughly **± 4–7 points** to be detectable.
+:::
+
+::: notes
+~0:40. Brief. Wilson intervals for single accuracies. All details in methods.qmd, slide 17.
+:::
+
+## H1 · Does the DA's choice of tests matter?
+
+![](figs/h1.png){width="70%" fig-align="center"}
+
+::: {.takeaway}
+Rejected: the DA **searches well**. But even with every test the HA reaches only 86% → **the diagnosis is the ceiling**.
+:::
+
+::: notes
+~1:00. Motivated by LDTL's random planner. Hypothesis: random tests of the same number would be within 5 points. We kept the baseline HA and swapped only the tests. DA's tests: 87.1%; random: 64.6%, a 22.5-point gap. All tests: 86.2% at 3.2× the cost. So search is fine; the HA caps the system.
+:::
+
+## Our architecture vs LA-CDM
+
+![](figs/ours_arch.svg){width="92%" fig-align="center"}
+
+::: {.takeaway .blue-bar}
+Give the HA **its own adapter**, train it on its own, **freeze it**, then train a fresh DA against it.
+:::
+
+::: notes
+~1:10. Left, LA-CDM: one shared adapter, trained jointly, DA makes the call. Right, ours: two adapters on the same Llama. The HA is fine-tuned separately and frozen; a new DA adapter is trained with GRPO against it. The HA can also be a contrastive model (H4). And with "defer", the HA's final hypothesis is the diagnosis.
+:::
+
+## H2 · Training the HA on its own
+
+![](figs/sft_views.svg){width="92%" fig-align="center"}
+
+::: {.takeaway}
+Score every HA the same way: read its probability for each disease name after **“Hypothesis:”**.
+:::
+
+::: notes
+~0:50. The shared HA only ever sees records its own DA generates. Ours sees four views of every training patient: history only, all tests, and two random subsets — 7,676 rows. Supervised fine-tuning, lowest validation loss kept, then frozen. To compare HAs fairly, we score them by token probabilities over the four disease names, so format can't fail.
+:::
+
+## H2 · A much better diagnoser on partial records
+
+![](figs/h2.png){width="74%" fig-align="center"}
+
+::: {.takeaway .blue-bar}
+**+15 to +16 pts** with little information; no detectable gain once the record is complete. Better calibrated (ECE 4.5% vs 5.6%).
+:::
+
+::: notes
+~0:50. Same records for both HAs. From the history alone, 78.3% vs 63.3%. With random tests, 80.8 vs 64.6. With the DA's tests or all tests, the difference is small and not significant. Caveat: a seed-stability check failed (two seeds differ 3.7 points).
+:::
+
+## H3 · Retrain the DA against the frozen HA
+
+![](figs/grpo.svg){width="80%" fig-align="center"}
+
+:::: {.columns}
+::: {.column width="50%"}
+::: {.card}
+<div class="h">H3a · original reward</div><div class="b">correct + format − test cost</div>
+:::
+:::
+::: {.column width="50%"}
+::: {.card .o}
+<div class="h">H3b · + belief reward</div><div class="b">reward also adds the HA's final probability of the true disease</div>
+:::
+:::
+::::
+
+::: notes
+~1:00. GRPO: one patient, four rollouts, each scored; the advantage is reward minus the group mean, so only differences within the group teach. The HA is loaded as a second adapter and never updated. H3a keeps the original reward; H3b adds credit for moving the HA towards the truth.
+:::
+
+## H3 · Same accuracy, 19% cheaper
+
+![](figs/acc_cost.png){width="74%" fig-align="center"}
+
+::: {.takeaway}
+H3a: 85.8% vs 85.4% (n.s.) at **$1,025 vs $1,259**. H3b: **−10.8 pts** — the belief reward is gamed.
+:::
+
+::: notes
+~1:00. Each dot is a system on the 240 test patients. H3a matches the baseline's accuracy but is $234 cheaper per case, Holm p = 0.003. H3b is significantly worse. Gray dots are the other variants we'll meet.
+:::
+
+## Where the savings and the damage come from
+
+![](figs/testmix.png){width="62%" fig-align="center"}
+
+::: {.takeaway .blue-bar}
+H3a keeps **CT** and drops ultrasound. H3b and H3d (later) **abandon CT** for cheap panels.
+:::
+
+::: notes
+~1:00. Share of test patients receiving each test. H3a: CT 67%, ultrasound falls from 20% to 4%, blood panels rise. H3b: CT 2%. The belief reward pays for every small nudge in the HA's probability, so several cheap labs beat one decisive CT. Keep the H3d column in mind for slide 31.
+:::
+
+## H4 · A contrastive HA that can keep learning
+
+![](figs/clm_arch.svg){width="92%" fig-align="center"}
+
+::: {.takeaway}
+Only two small heads (≈ 7M params each) train → they can update **online** while the DA trains.
+:::
+
+::: notes
+~1:00. Following Contrastive Language Models: a frozen LLM embeds the HA prompt and each "Final diagnosis: X". Two heads map both into a 512-d space; cosine similarity times a learned temperature, softmax over four diseases. Trained with InfoNCE. Joint arm: one AdamW step per DA step on that step's records plus 32 replayed rows. Frozen arm: heads fixed.
+:::
+
+## H4 · Results {.center}
+
+::: {.stats}
+::: {.stat}
+<div class="num">89.2%</div><div class="lbl"><b>H4a</b> CLM HA alone vs 88.8% for the fine-tuned HA → <b>non-inferior</b> (margin −3)</div>
+:::
+::: {.stat}
+<div class="num">82.9%</div><div class="lbl"><b>H4b</b> baseline DA + CLM HA (−2.5 vs baseline, n.s.)</div>
+:::
+::: {.stat .hl}
+<div class="num">84.2 vs 82.1</div><div class="lbl"><b>H4c</b> heads learn online vs frozen: +2.1 [−2.5, +6.7], p = 0.47 → <b>not supported</b></div>
+:::
+:::
+
+<br>
+
+::: {.takeaway .blue-bar}
+The CLM's accuracy is mostly **inherited** from the fine-tuned adapter (plain Llama: 85.4%). Online loss ≈ 0.05 — little left to learn.
+:::
+
+::: notes
+~0:50. H4a non-inferior. But it agreed with the fine-tuned HA on 235 of 240 patients because it reads that adapter's representation. H4c: no detectable gain from learning together. Ensembles of 10 heads improved calibration but did not flag errors better than plain confidence (AUROC 0.936 vs 0.933).
+:::
+
+## Who should make the final call?
+
+![](figs/defer.png){width="72%" fig-align="center"}
+
+::: {.takeaway}
+In **all 7 systems** the HA's final hypothesis ≥ the DA's own diagnosis. The DA overrides a correct HA more than it corrects a wrong one.
+:::
+
+::: notes
+~1:00. Blue: DA's diagnosis. Orange: same episode, but the HA's final hypothesis is taken as the answer ("defer"). Ahead in all seven, +1.7 to +6.7, never behind. In brackets: patients won/lost by deferring. Pre-registered rule significant for one system (H4c frozen, Holm p = 0.003).
+:::
+
+## Why? Hide the HA from the DA
+
+![](figs/hidden.png){width="72%" fig-align="center"}
+
+::: {.takeaway .blue-bar}
+The DA still **chooses good tests** without the HA — it needs the HA to **name the disease**.
+:::
+
+::: notes
+~1:00. We compute the HA from the DA's tests but never show it. The baseline DA collapses to 59.2% with a quarter undiagnosed; H3a's DA to 73.3%. Yet the HA's answer from those same tests stays at 89.6% / 87.5%. Caveat: these DAs were trained with an HA, so this measures reliance.
+:::
+
+## Best system: H3a + defer
+
+![](figs/acc_cost_defer.png){width="64%" fig-align="center"}
+
+::: {.stats}
+::: {.stat .hl}
+<div class="num">88.3%</div><div class="lbl">vs 85.4% baseline · +2.9 [−1.7, +7.5], p = 0.30</div>
+:::
+::: {.stat}
+<div class="num">−19%</div><div class="lbl">cost: $1,025 vs $1,259</div>
+:::
+::: {.stat}
+<div class="num">83.8%</div><div class="lbl">H3c: DA <i>trained</i> to defer — significantly worse (−4.6)</div>
+:::
+:::
+
+::: notes
+~1:00. Fixed before testing: H3a's DA picks the tests, the frozen HA names the disease. Leaning better, not significant with 240 patients, and 19% cheaper. Building deferral into training (H3c) hurt: a DA whose own diagnosis doesn't count seems to learn a worse search.
+:::
+
+## Training longer learns to skip tests
+
+![](figs/drift.png){width="82%" fig-align="center"}
+
+::: {.takeaway}
+1 CT costs ≈ **13 accuracy points** of reward. The frozen HA is ~78% from history alone, ~88% with tests → **skipping tests is reward-optimal**.
+:::
+
+::: notes
+~1:10. Both H4c arms extended to 1,900 steps. After ~1,100 steps tests per patient drop to near zero while validation accuracy rises. The frozen arm's best validation step ordered zero tests on test: 78.8% at $0, yet earns more reward than H3a. Guarding with ≥ 0.5 tests was gamed with cheap labs (77.5% at $223). A better HA made tests less valuable to a cost-sensitive DA.
+:::
+
+## H3d · Halve the cost weight → more CT? No. {.center}
+
+::: {.stats}
+::: {.stat .hl}
+<div class="num">75.4%</div><div class="lbl">vs H3a 85.8% · −10.4 [−15.4, −5.4], p &lt; 0.001</div>
+:::
+::: {.stat .hl}
+<div class="num">0%</div><div class="lbl">patients given a CT (H3a: 67%)</div>
+:::
+::: {.stat}
+<div class="num">2.06 · $467</div><div class="lbl">more tests, but cheap ones: blood count 96%, metabolic 49%, X-ray 37%</div>
+:::
+:::
+
+<br>
+
+::: {.takeaway .blue-bar}
+A cheaper CT should be *more* attractive. GRPO with 1 patient × 4 rollouts seems to **lock into whichever strategy it finds early** → path dependence.
+:::
+
+::: notes
+~1:00. Pre-registered prediction: more accuracy. The opposite: no CT at all, the same cheap-panel strategy as H3b. So "the cost weight makes tests not worth it" is incomplete. An expensive test that pays off only sometimes is rarely reinforced in small groups. Single runs, so we cannot separate the reward change from run-to-run variation.
+:::
+
+## External validation · 152 published case reports
+
+![](figs/external.png){width="82%" fig-align="center"}
+
+::: {.takeaway}
+H3a's saving **replicates** (−$298, p < 0.001). The jointly trained CLM system is the only one that drops.
+:::
+
+::: notes
+~0:50. Edward converted 152 openly licensed case reports to the MIMIC-CDM format. Each fixed system run once. H3a + defer: 92.1%. Likely easier than MIMIC (radiology names the answer in 37% of cases), so read as "generalises at least as well".
+:::
+
+## Scorecard {.center}
+
+<table class="verdict">
+<tr><th>Hypothesis</th><th>Result</th><th>Verdict</th></tr>
+<tr><td><b>H1</b> random tests ≈ the DA's tests</td><td>+22.5 pts for the DA's tests</td><td><span class="pill no">rejected</span></td></tr>
+<tr><td><b>H2</b> separately trained HA is better</td><td>+15–16 on partial records</td><td><span class="pill yes">supported (partial)</span></td></tr>
+<tr><td><b>H3a</b> DA vs frozen HA is more accurate</td><td>+0.4 n.s. · −$234 / case</td><td><span class="pill mid">cheaper, not better</span></td></tr>
+<tr><td><b>H3b</b> belief reward helps</td><td>−10.8, CT abandoned</td><td><span class="pill no">rejected (worse)</span></td></tr>
+<tr><td><b>H3c</b> train the DA to defer</td><td>−4.6 vs H3a + defer</td><td><span class="pill no">rejected (worse)</span></td></tr>
+<tr><td><b>H3d</b> halve the cost weight</td><td>−10.4, no CT</td><td><span class="pill no">rejected (worse)</span></td></tr>
+<tr><td><b>H4a</b> contrastive HA non-inferior</td><td>89.2 vs 88.8</td><td><span class="pill yes">supported</span></td></tr>
+<tr><td><b>H4c</b> online-learning HA helps</td><td>+2.1 n.s.</td><td><span class="pill no">not supported</span></td></tr>
+<tr><td><b>A1</b> defer beats the DA</td><td>ahead 7/7, significant 1/7</td><td><span class="pill mid">consistent, weak</span></td></tr>
+</table>
+
+::: notes
+~0:50. One table with every pre-registered verdict. The pattern: closer coupling never beat a fixed, well-trained HA.
+:::
+
+## Takeaways {.center}
+
+::: {.cards}
+::: {.card .o}
+<div class="h">1 · The search is good; the diagnosis is the limit</div><div class="b">DA tests ≫ random; HA ceiling ~86–90%</div>
+:::
+::: {.card}
+<div class="h">2 · Decouple and freeze the HA</div><div class="b">same accuracy, 19% cheaper, on MIMIC and external data</div>
+:::
+::: {.card}
+<div class="h">3 · Let the HA have the final word</div><div class="b">HA ≥ DA in every system; best: H3a + defer, 88.3%</div>
+:::
+::: {.card .o}
+<div class="h">4 · Watch behaviour, not just accuracy</div><div class="b">cost rewards drive DAs to skip CT; validation accuracy can't see it</div>
+:::
+:::
+
+::: notes
+~1:00. Four points. The fourth is the most transferable: when one agent improves, the other agent's optimal behaviour changes, and a single accuracy number hides it.
+:::
+
+## Limitations & next steps {.center}
+
+:::: {.columns}
+::: {.column width="50%"}
+::: {.card .o}
+<div class="h">Limitations</div>
+<div class="b">• one training run per configuration (runs differ by up to 11 val. pts)<br>• 240 test patients; 25 diverticulitis<br>• different backbone from LA-CDM<br>• one hospital system; small, easier external set</div>
+:::
+:::
+::: {.column width="50%"}
+::: {.card}
+<div class="h">Next</div>
+<div class="b">• several seeds per configuration<br>• exploration bonus for expensive, informative tests<br>• select checkpoints on behaviour + accuracy<br>• A7: a DA trained with no HA at all (running)</div>
+:::
+:::
+::::
+
+::: notes
+~0:50. Honest about noise. The A7 ablation is training now and will answer whether the HA helps the DA learn, or only diagnose.
+:::
+
+## Thank you {.uf-section .center background-color="#0021A5"}
+
+[Questions?]{.kicker}
+
+Code, pre-registrations and every result: [github.com/OmerKahveci03/LA-CDM-FORK](https://github.com/OmerKahveci03/LA-CDM-FORK)
+
+## References
+
+::: {#refs .references}
+:::
