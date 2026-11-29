@@ -137,3 +137,5 @@ src/demo.py
 src/config.yaml
 src/trainer/CustomGRPOTrainer.py
 Medgemma-27b-text-it-INT8/
+/.quarto/
+**/*.quarto_ipynb
