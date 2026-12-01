@@ -1,0 +1,100 @@
+%%%%%%%% ICML 2026 Quarto/Pandoc template %%%%%%%%
+% Front matter comes from the YAML header of paper.qmd. Set `icml-option` to
+%   ""          -> anonymous submission (double-blind, line numbers)
+%   "preprint"  -> author names, "Preprint" footer (course/arXiv version)
+%   "accepted"  -> camera-ready
+\documentclass{article}
+
+\usepackage{microtype}
+\usepackage{graphicx}
+\usepackage{subcaption}
+\usepackage{booktabs}
+\usepackage{longtable}
+\usepackage{array}
+\usepackage{calc}
+\usepackage{hyperref}
+\newcommand{\theHalgorithm}{\arabic{algorithm}}
+
+\usepackage[$icml-option$]{icml2026}
+% Suppress the ICML footnote notice ("Preliminary work. Under review ...")
+\makeatletter\renewcommand{\Notice@String}{}\makeatother
+\usepackage{algorithm}
+\usepackage{algorithmic}
+
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{amsthm}
+\usepackage[capitalize,noabbrev]{cleveref}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,fit}
+\usepackage{xcolor}
+
+% Pandoc helpers
+\providecommand{\tightlist}{\setlength{\itemsep}{0pt}\setlength{\parskip}{0pt}}
+\makeatletter
+\newsavebox\pandoc@box
+\newcommand*\pandocbounded[1]{%
+  \sbox\pandoc@box{#1}%
+  \Gscale@div\@tempa{\textheight}{\dimexpr\ht\pandoc@box+\dp\pandoc@box\relax}%
+  \Gscale@div\@tempb{\linewidth}{\wd\pandoc@box}%
+  \ifdim\@tempb\p@<\@tempa\p@\let\@tempa\@tempb\fi
+  \ifdim\@tempa\p@<\p@\scalebox{\@tempa}{\usebox\pandoc@box}%
+  \else\usebox{\pandoc@box}\fi}
+\makeatother
+\providecommand{\passthrough}[1]{#1}
+\def\LTcaptype{none}
+
+% Project macros
+\definecolor{ufblue}{HTML}{0021A5}
+\definecolor{uforange}{HTML}{FA4616}
+\newcommand{\todo}[1]{\textcolor{red}{[TODO: #1]}}
+\newcommand{\pts}{\,pts}
+
+$for(header-includes)$
+$header-includes$
+$endfor$
+
+\icmltitlerunning{$running-title$}
+
+\begin{document}
+
+\twocolumn[
+\icmltitle{$title$}
+
+\icmlsetsymbol{equal}{*}
+
+\begin{icmlauthorlist}
+$for(icml-authors)$
+\icmlauthor{$icml-authors.name$}{$icml-authors.affil$}
+$endfor$
+\end{icmlauthorlist}
+
+$for(icml-affiliations)$
+\icmlaffiliation{$icml-affiliations.key$}{$icml-affiliations.name$}
+$endfor$
+\icmlcorrespondingauthor{$corresponding.name$}{$corresponding.email$}
+
+\icmlkeywords{$for(keywords)$$keywords$$sep$, $endfor$}
+
+\vskip 0.3in
+]
+
+\printAffiliationsAndNotice{}
+
+\begin{abstract}
+$abstract$
+\end{abstract}
+
+$body$
+
+\bibliography{$bibstem$}
+\bibliographystyle{icml2026}
+
+$if(appendix-file)$
+\newpage
+\appendix
+\onecolumn
+\input{$appendix-file$}
+$endif$
+
+\end{document}

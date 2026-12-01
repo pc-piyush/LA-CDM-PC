@@ -1,0 +1,21 @@
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[font=\footnotesize,
+  box/.style={draw, rounded corners=3pt, align=center, minimum width=26mm, minimum height=10mm, inner sep=3pt},
+  arr/.style={-{Stealth[length=2mm]}, thick},
+  lab/.style={fill=white, inner sep=1.5pt, font=\scriptsize}]
+\node[box, fill=ufblue!8] (da) at (0, 0) {Decision agent (DA)\\LoRA, trained with GRPO};
+\node[box, fill=gray!10] (env) at (4.5, 0) {Patient record\\history + test results};
+\node[box, fill=uforange!12] (ha) at (4.5, -2.4) {Hypothesis agent (HA)\\separate LoRA, frozen};
+\node[box, fill=gray!4] (dx) at (0, -2.4) {Final diagnosis};
+\draw[arr] (da) -- node[lab, above=1pt]{order a test} (env);
+\draw[arr] (env) -- node[lab, right=1pt]{results} (ha);
+\draw[arr] (ha.north west) -- (da.south east);
+\node[font=\scriptsize, align=center] at (1.95, -1.55) {hypothesis\\+ confidence};
+\draw[arr] (da) -- node[lab, left=1pt]{stop} (dx);
+\draw[arr, dashed, uforange!80!black] (ha) -- node[lab, below=1pt]{\emph{defer}} (dx);
+\end{tikzpicture}
+\caption{The two agents. In LA-CDM both roles share one adapter and the DA makes the final diagnosis. In our
+decoupled systems the HA is a separately fine-tuned adapter, frozen while the DA trains, and with
+\emph{defer} its final hypothesis is the diagnosis.\label{figloop}}
+\end{figure}

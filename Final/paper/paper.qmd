@@ -8,7 +8,11 @@ icml-authors:
     affil: ufl
   - name: Piyush Chaudhari
     affil: ufl
-  - name: Edward Kemp
+  - name: Edward Kempa
+    affil: ufl
+  - name: Mombo Ngu
+    affil: ufl
+  - name: William Kieffer
     affil: ufl
 icml-affiliations:
   - key: ufl
@@ -39,8 +43,8 @@ abstract: |
   more accurate on incomplete records, and a DA retrained against it reaches the same accuracy as the
   baseline at 19\% lower cost ($p=0.003$), a saving that replicates on an external set of published case
   reports. In all seven systems we built, the HA's final hypothesis is at least as accurate as the DA's own
-  diagnosis, and hiding the HA from the DA shows that its value lies in the diagnosis, not in guiding the
-  search. Letting the HA make the final call yields our strongest system (88.3\% vs.\ 85.4\%, not
+  diagnosis. Trained DAs lean on the HA to diagnose (hiding it costs 12--26 points), and a DA trained with no
+  HA at all is 15 points less accurate, so the hypotheses also help the DA learn. Letting the HA make the final call yields our strongest system (88.3\% vs.\ 85.4\%, not
   significant, at 19\% lower cost). Several ideas do not help: a belief-based reward, a contrastive HA that
   keeps learning during DA training, and training the DA to defer. Finally, every DA trained beyond about
   1,000 steps learns to skip informative tests, which the cost reward makes optimal once the HA is accurate
@@ -75,8 +79,9 @@ findings:
 - **Decoupling helps cost, not accuracy.** An HA fine-tuned on its own, then frozen, is far better on
   incomplete records; a DA retrained against it matches the baseline's accuracy at 19\% lower cost, on MIMIC
   and on an external set (\cref{sec-systems,sec-external}).
-- **The HA should diagnose.** In every system the HA's final hypothesis is at least as accurate as the DA's
-  diagnosis; DAs rely on the HA to diagnose, not to search (\cref{sec-who}).
+- **The HA should diagnose, and it helps the DA learn.** In every system the HA's final hypothesis is at
+  least as accurate as the DA's diagnosis; trained DAs rely on it to diagnose, and a DA trained without any HA
+  is 15 points worse (\cref{sec-who,sec-solo}).
 - **Negative results.** A belief-change reward, a contrastive HA that learns jointly with the DA, combining
   HAs and training the DA to defer do not improve accuracy (\cref{sec-systems,sec-clm}).
 - **Test strategies are fragile.** Long training converges on skipping informative tests, which is
@@ -93,9 +98,11 @@ information instead of receiving it (e.g.\ 67.8\% $\to$ 54.9\% for the best mode
 information. LA-CDM [@baniharouni2025language] trains a hypothesis-driven agent with supervised and
 reinforcement learning on this benchmark (81.3\% mean per-class accuracy at \$1,296 per case). Closest to our
 findings, LDTL [@shen2026ldtl] decouples the roles: it fine-tunes a diagnostic agent on complete records,
-freezes it, and trains a separate planning agent to match a softmax over the frozen diagnoser's gain in
-log-probability of the true disease for each candidate test. It reports 93.4\% accuracy and, notably, that a
-random planner paired with its diagnoser (84.8\%) already exceeds the figure reported for LA-CDM. Other work
+freezes it, and trains a separate planner over three test categories, supervising it with how much each
+category's recorded result raises the diagnoser's probability of the true disease. It reports a random
+planner paired with its diagnoser (84.8\%) scoring above LA-CDM's published 81.3\%, though on a different data
+split and comparing overall with per-class accuracy. The same signal served as an RL *reward* in our H3b, where
+the DA learned to game it with cheap tests. Other work
 trains diagnostic agents in simulated environments built from MIMIC-IV [@diaggym2025] or orchestrates
 several prompted roles without training [@nori2025sequential]. We study LA-CDM itself: which of its two
 agents limits it, and what decoupling them changes.
@@ -158,7 +165,9 @@ bracketed abbreviation (e.g.\ "Complete Blood Count (CBC)"), which Llama produce
 
 ## A separately fine-tuned, frozen HA {#sec-sep-ha}
 
-The shared adapter trains the HA only on records its own DA produces. Instead, we train a separate LoRA
+The shared adapter trains the HA only on records its own DA produces, and its confidence degrades during
+joint training (\cref{sec-repro}). Following LDTL [@shen2026ldtl], which freezes a diagnoser trained on its own,
+we decouple the two agents but keep LA-CDM's RL-trained DA and its test costs. We train a separate LoRA
 adapter of the same size for the HA alone, by supervised fine-tuning to answer "Hypothesis: *disease*" from up
 to four views of every training patient: history only, all tests, and two random subsets of tests (7,676
 rows). The checkpoint with the lowest validation loss is kept and frozen. To score any HA on the same footing
@@ -208,6 +217,17 @@ so we treat the reproduction as matching despite the different backbone. The unt
 almost entirely because it fails the action format. A rerun with a corrected HA loss scored 75.4\%; with one
 run per version we cannot separate the code change from run-to-run variation, which we return to in
 \cref{sec-limits}.
+
+**The shared HA grows overconfident.** Scoring every HA call at every validation step of the baseline run
+(\cref{figconfidence}) shows that its accuracy stays near 65--72\% while its mean confidence rises from 67\%
+to 96\%; ECE grows from 6\% to 28--30\% and the AUROC of confidence for separating right from wrong
+hypotheses falls from about 0.72 to 0.54--0.59 by steps 1,800--1,920. The change begins near step 600 (ECE
+7\% $\to$ 14\%). By contrast, the frozen HA used while training H3a stays at ECE 5--7\% and AUROC
+0.82--0.86 throughout. Together with H1, this motivates giving the HA an adapter the DA cannot change.
+
+```{=latex}
+\input{floats/figconfidence}
+```
 
 ## Does the DA's choice of tests matter? (H1) {#sec-h1}
 
@@ -267,9 +287,9 @@ $p=0.003$). A confidence threshold chosen on validation deferred almost always a
 Two ablations show why. With the HA *hidden* from the DA (computed from its tests but never shown), the
 baseline DA falls from 85.4\% to 59.2\% ($-26.2$, $p<0.001$, a quarter of patients undiagnosed) and H3a's DA
 from 85.8\% to 73.3\% ($-12.5$), yet the HA's answer from the very same tests stays at 89.6\% and 87.5\%. A
-weak DA (an early checkpoint at 78.3\%) still gathers tests from which the HA reaches 89.2\%. **The DAs choose
-tests well without the HA but rely on it to diagnose; the HA's value is the diagnosis.** (These DAs were
-trained with an HA, so the drop measures reliance, not what a DA trained alone could do.)
+weak DA (an early checkpoint at 78.3\%) still gathers tests from which the HA reaches 89.2\%. **Trained DAs still
+choose good tests without the HA but rely on it to name the disease.** (These DAs were trained with an HA, so
+the drop measures reliance, not what a DA trained alone could do; \cref{sec-solo} measures that.)
 
 Our strongest candidate, fixed before testing, is therefore **H3a + defer**: H3a's DA chooses the tests and
 the frozen HA diagnoses. It reaches 88.3\% vs.\ the baseline's 85.4\% ($+2.9$ [$-1.7$, $+7.5$], 20 vs.\ 13
@@ -284,7 +304,14 @@ Hiding the HA from DAs trained with one measures reliance, not what a DA could l
 trained a new DA for 700 steps that never sees a hypothesis (\cref{alg:train}); the frozen HA is still
 computed silently, so we can also score how useful the solo DA's tests are. We pre-registered that the HA
 helps the DA *learn* if H3a minus the solo DA has a 95\% interval above zero.
-\todo{A7 result: solo DA accuracy, vs.\ H3a, the HA's answer from its tests, tests and cost.}
+Validation accuracy plateaued at 58--61\% and step 200 was chosen. On test the solo DA reached **70.4\%**,
+**significantly worse** than H3a ($-15.4$ [$-21.3$, $-9.6$], 10 vs.\ 47 patients, $p<0.001$) and the baseline
+($-15.0$), at H3a's cost (\$1,006 vs.\ \$1,025) with more tests (2.13 vs.\ 1.27 per patient). Its tests were
+also less useful: the silent HA's answer from them was 83.3\%, against 88.3\% from H3a's ($-5.0$ [$-8.3$,
+$-2.1$], Holm $p=0.008$), though not detectably below the baseline's (87.1\%, $-3.7$, $p=0.18$). The solo DA
+does no better than H3a's DA with the HA hidden (73.3\%), so training alone does not produce a self-sufficient
+diagnostician. **Supported: the hypotheses help the DA learn**, mostly to diagnose and to a smaller degree to
+choose tests. This is a single, exploratory run.
 
 ## Does a contrastive HA that keeps learning help? (H4b, H4c) {#sec-clm}
 
@@ -318,7 +345,9 @@ cannot detect the change.
 halved, pre-registering an increase in accuracy over H3a. The opposite happened: H3d reached 75.4\%,
 **significantly worse** than H3a ($-10.4$ [$-15.4$, $-5.4$], 7 vs.\ 32 patients, $p<0.001$) and than the
 baseline ($-10.0$). It ordered more tests (2.06 per patient) but *no* CT and almost no ultrasound, relying on
-blood panels and radiographs (\$467 per case), the same strategy as H3b. A CT that costs half as much reward
+blood panels and radiographs (\$467 per case), the same strategy as H3b. These tests also starved the HA:
+its answer from them was 76.7\%, against 88.3\% from H3a's, so the loss lies in the search, not in the DA
+ignoring the HA. A CT that costs half as much reward
 should be *more* attractive, so the cost weight alone does not explain the DA's test choices. We think GRPO,
 with one patient and four rollouts per step, locks into the test strategy it discovers early: an expensive
 test that pays off only some of the time is rarely reinforced. H3a happened to find a CT strategy; H3b and H3d
@@ -361,9 +390,11 @@ rollouts per patient, the DA seems to settle on whichever strategy it finds earl
 produce a CT strategy (H3a) or a cheap-panel strategy (H3b, H3d). Checkpoint selection should therefore look
 at behaviour (tests ordered, cost) as well as accuracy, and conclusions about rewards need several seeds.
 
-**Joint learning.** LA-CDM's premise is that the two agents should learn together. In our experiments every
-attempt at closer coupling (a shared adapter, a belief reward, online head updates, deferral during training)
-was at best equal to keeping the HA fixed. A fixed, well-trained HA gives the DA a stable target, which
+**Joint learning.** LA-CDM's premise is that the two agents should learn together. Our results split this
+premise in two. The DA does need the HA *while it learns*: without one it is 15 points worse (A7). But the HA
+does not need to learn alongside the DA: every attempt at closer coupling (a shared adapter, a belief reward,
+online head updates, deferral during training) was at best equal to keeping the HA fixed, and the shared HA's
+confidence degraded under joint training. A fixed, well-trained HA gives the DA a stable target, which
 matters with GRPO's noisy, single-patient updates.
 
 # Limitations {#sec-limits}
@@ -382,7 +413,7 @@ MIMIC data come from one hospital system.
 # Conclusion {#sec-conclusion}
 
 Taking LA-CDM apart one question at a time shows that its decision agent searches well and that its errors
-come from the final diagnosis. A hypothesis agent fine-tuned on its own and frozen is a better diagnoser, a
+come from the final diagnosis, while the hypotheses it receives are what teach it to diagnose at all. A hypothesis agent fine-tuned on its own and frozen is a better diagnoser, a
 decision agent trained against it is 19\% cheaper at equal accuracy, and letting that hypothesis agent have
 the final word gives the best system we found, though not significantly more accurate than the baseline on
 240 patients. More elaborate couplings (a belief reward, a jointly learning contrastive agent, training the DA
@@ -409,7 +440,7 @@ agreement; no patient data are released, and the figures and tables contain only
 analyses (separately fine-tuned HA, frozen-HA DA training, deferral, contrastive HA, ablations); found and fixed
 the multi-adapter resume bug; performed the statistical analysis; wrote the paper. **Edward Kemp**: built and
 audited the external validation set of published case reports and its evaluation and disagreement scripts.
-**Piyush Chaudhari**: \todo{contributions}.
+**Piyush Chaudhari**: built the final presentation, its figures and diagrams, and the methods companion; reviewed the literature on sequential diagnosis (Hager et al., LA-CDM, LDTL) for the related work. \todo{Piyush: confirm and add any further contributions.}
 
 # Acknowledgements {.unnumbered}
 
