@@ -1,0 +1,129 @@
+% ------------------------------------------------------------------------------------------------------------------
+% Appendix section for the group paper (Edward Kempa), drafted 2 Dec 2026.
+% Use: paste after the "Training and evaluation settings" section of appendix.tex, or save next to it and add
+%   \input{appendix_external}
+% at the end of appendix.tex. Uses only packages the template already loads (booktabs, cleveref).
+% It refers to the main text's \cref{sec-external} and \cref{tabexternal}, and cites the accompanying paper
+% (kempa2026companion, entry in companion_bib_entry.bib).
+% Sources of every number (paths in Edward's project):
+%   data/export/lacdm_external_v2/README.md, quality_report.json, quality_audit.json, validation.json
+%   data/export/lacdm_external_v3/BUILD_LOG.md (stages 1-11), zero_shot_baseline.md
+%   final_paper/group_additions/leak_counts.json (written by leak_counts.py)
+% ------------------------------------------------------------------------------------------------------------------
+\section{The external validation set}
+\label{app:external}
+
+The external set of \cref{sec-external} was built for this paper from published case reports, so that the team's
+code could be tested on patients from outside MIMIC without credentialed data. It reuses the case-report pipeline of
+the accompanying paper \citep{kempa2026companion}, and its extraction follows the evidence-checked design of that
+paper's large-model extractor: every value must be found in the source article.
+
+\paragraph{Sources and licences.} Case reports in the PubMed Central open-access subset licensed CC~BY or CC0
+(non-commercial, no-derivatives and share-alike variants, and retracted articles, excluded), first published in
+2025--26, after the training data of the Llama-3 models (December 2023) \citep{grattafiori2024llama3}. Every source
+article is credited in the release. No MIMIC data are used.
+
+\paragraph{Selection.} 1,218 candidate articles name one of the four diseases in the title or abstract (986), or
+describe a patient of the accompanying paper's synthetic cohort with one as a final diagnosis (232). A record is kept
+only if the article's main diagnosis is exactly one of the four, in its acute form and named first (MIMIC-CDM's
+primary-diagnosis rule), caused the presentation at that visit, the report describes one patient with an acute
+abdominal presentation, and the history states an abdominal symptom. Most candidates fail the first rule (744); the
+others fail for a chronic form (58), no abdominal symptom (45), no usable laboratory result (31) or imaging (36), a
+diagnosis that did not cause the presentation (36) or is listed second (32), several patients (18), a title saying
+the case mimicked the disease (9), or an output that is not valid JSON (23).
+
+\paragraph{Extraction and conversion.} Llama-3.1-8B-Instruct (FP8, vLLM \citep{kwon2023vllm}, temperature 0) fills two
+grammar-constrained JSON records per article: the main diagnosis and how it relates to the visit (caused the
+presenting symptoms, found incidentally, developed later in hospital, ruled out, or from an earlier visit), the
+presenting complaint, and the history and examination of the visit at which the diagnosis was made; then every
+laboratory result and radiology study with its timing and an evidence quote. A laboratory value must appear near the
+test's name in the article, an imaging quote must be found in it, and history and examination sentences must be
+supported by it. The records are then written in MIMIC-CDM's formats \citep{hager2024evaluation}. History sentences
+that name the diagnosis (the team code's leakage terms) or give a result are removed. Laboratory values are mapped to
+MIMIC item ids and converted to MIMIC's units, and values outside a plausible range are dropped. Radiology reports
+get MIMIC-CDM's examination and findings layout with the disease names masked, as MIMIC-CDM's builder does;
+intraoperative, post-treatment, follow-up and non-radiology studies are dropped. The strict tier, used throughout
+the paper, requires a history, an examination of at least 40 characters, a laboratory result and abdominal imaging,
+MIMIC-CDM's own completeness check. The set ships as the team's evaluation file, as the PhysioNet MIMIC-IV-Ext-CDM
+tables and as MIMIC-IV and MIMIC-IV-Note rows with one rendered discharge summary per patient; running MIMIC-CDM's
+extraction rules on those rows returns the same history, examination, laboratory results and reports for all 166
+records of both tiers. The history summaries the trained systems read were written by the team's summariser
+(Llama-3-8B, the prompt used for MIMIC-CDM).
+
+\paragraph{Audit.} An LLM reviewer (Claude, Anthropic) read every strict record next to its full article with a
+fixed rubric for the label, the history, the examination, each laboratory value and each imaging report
+(\cref{tabextaudit}). In a 40-record sample of the first version, a quarter of the labels were wrong (incidental
+findings, mimics, diagnoses made at another visit); the second version changed the prompts and rules. The audit of
+the second version then removed the 18 records with a wrong label or sections from different visits, leaving
+\textbf{152 patients}: 56 appendicitis, 27 cholecystitis, 14 diverticulitis and 55 pancreatitis (MIMIC-CDM: 40\%,
+27\%, 11\% and 22\%). Errors in the kept records are counted, not fixed, because the rules were frozen during the
+audit. The reviewer is a model, not a clinician, and its rates are estimates; its per-record verdicts are released.
+
+\begin{table}[h]
+\centering
+\small
+\caption{Article-level audit: share of records with a wrong label or a problem in the history or examination, and
+share of laboratory values and imaging reports with an error, judged against the article.\label{tabextaudit}}
+\begin{tabular}{@{}lrrrrrr@{}}
+\toprule
+Records & $n$ & Label & History & Examination & Laboratory values & Imaging reports \\
+\midrule
+First version, random sample & 40 & 25.0\% & 25.0\% & 15.0\% & 11.0\% (28/254) & 35.8\% (29/81) \\
+Second version, every strict record & 170 & 5.9\% & 14.1\% & 7.1\% & 5.3\% (72/1,360) & 11.9\% (32/269) \\
+\textbf{Second version after removals (the set used)} & \textbf{152} & \textbf{0.0\%} & 11.8\% & 4.6\% & 1.2\% (14/1,194) & 10.0\% (24/239) \\
+Extension v3, after removals & 227 & 0.0\% & 11.0\% & 5.3\% & 2.6\% (46/1,779) & 10.9\% (40/368) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{What the agent can find.} Every patient has a physical examination; laboratory panels are sparser than in
+MIMIC (complete blood count for 125 of 152 patients, comprehensive metabolic panel 95, liver panel 75, renal panel
+73, basic metabolic panel 71, electrolytes 39, urinalysis 3), and imaging is dominated by CT (122) and ultrasound
+(67), with radiographs for 16 and MRI for 4. Lipase and amylase are extracted but, as in MIMIC-CDM, belong to none
+of the seven panels the agent can order.
+
+\paragraph{Leakage.} No history and no radiology report names the patient's own diagnosis. But 56 of the 152
+patients (36.8\%) have a report containing a word built on the disease's name, such as periappendiceal,
+pericholecystic, appendicolith or diverticula (appendicitis 34 of 56, cholecystitis 14 of 27, diverticulitis 8 of
+14, pancreatitis 0 of 55); this is the 37\% of \cref{sec-external}. MIMIC-CDM's builder also masks only the names, so
+its reports keep such findings too; we did not count them there. Three reports name another of the four diseases,
+mostly to rule it out. Of the history summaries the trained systems read, one names the patient's disease and six use
+a word built on its name.
+
+\paragraph{A 227-patient extension (v3).} With 152 patients, accuracy intervals are about $\pm$5--6 points, too wide to
+separate close systems, and the 2025--26 pool was used up. We therefore ran the same pipeline, unchanged, on the
+27,155 CC~BY and CC0 case reports of 2024, still after the backbone's training data. They gave 474 new candidates
+and 83 strict records, of which the same audit removed 8, so v3 has \textbf{227 patients} (84 appendicitis, 34
+cholecystitis, 19 diverticulitis, 90 pancreatitis). The 152 patients above are in v3 with every field unchanged. The
+trained systems of this paper were not run on v3, so \cref{tabexternal} uses the 152 patients only. Untrained
+results are almost the same on both versions (\cref{tabextv3}), so the extension did not change how hard the set is.
+
+\begin{table}[h]
+\centering
+\small
+\caption{Untrained systems on the 152-patient set and on the 227-patient extension. Top: our own implementation of
+the LA-CDM loop, zero-shot (Llama-3.1-8B, greedy decoding; mean per-class accuracy). Bottom: the team's evaluation
+code with the untrained Llama-3-8B (overall accuracy); it mostly fails the action format. No trained system was run
+on v3.\label{tabextv3}}
+\begin{tabular}{@{}lrr@{}}
+\toprule
+ & 152 patients & 227 patients (v3) \\
+\midrule
+All information at once & 90.1 & 90.6 \\
+ReAct, decision agent only & 84.1 & 84.2 \\
+LA-CDM loop, zero-shot & 79.2 & 80.2 \\
+\quad its DA overrides a correct HA / corrects a wrong one & 26 / 5 & 32 / 3 \\
+\midrule
+Team code, untrained: accuracy & 19.7 & 23.3 \\
+\quad episodes ending in an invalid format & 76.3\% & 73.1\% \\
+\quad final hypothesis correct & 81.6\% & 80.6\% \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Limitations and use.} Case reports favour unusual presentations, their examinations are shorter and their
+laboratory results sparser than MIMIC's, the disease mix differs from MIMIC-CDM's, and diverticulitis has only 14
+patients, so results should be read per disease. The histories are written by an 8B model and checked against the
+article, not copied from a discharge note. The set is for evaluation only: no checkpoint or setting in this paper was
+chosen on it. Both versions, their build logs, the per-record audit verdicts and the article credits are kept with
+the data.
