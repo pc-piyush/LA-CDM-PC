@@ -360,12 +360,13 @@ did not. With one run each we cannot separate the reward change from this path d
 ```
 
 We ran the fixed systems once on 152 openly licensed published case reports, converted to the MIMIC-CDM format
-by a team member (not MIMIC data; 56/27/14/55 per disease), and compared each with the baseline on the same
+and audited against the articles (not MIMIC data; 56/27/14/55 per disease; Appendix~\ref{app:external}), and compared each with the baseline on the same
 patients (\cref{tabexternal}). H3a was again **\$298 cheaper per case** ($p<0.001$) with accuracy leaning
 higher ($+2.6$, n.s.), and H3a + defer reached 92.1\% ($p=0.12$). The jointly trained CLM system was the only
 one to drop ($-7.9$; McNemar $p=0.050$, Holm $p=0.15$), and its HA dropped with it, suggesting that heads
-updated on one DA's MIMIC records generalise less well. The set is likely easier than MIMIC, since radiology
-reports name the diagnosis for 37\% of patients, so we read the results as "generalises at least as well".
+updated on one DA's MIMIC records generalise less well. The set is likely easier than MIMIC: the disease
+names are masked in every report, as in MIMIC-CDM, but 37\% of reports keep a word built on the name (e.g.\
+periappendiceal, pericholecystic), so we read the results as "generalises at least as well".
 H3a's cost saving replicates.
 
 # Discussion {#sec-discussion}
@@ -438,9 +439,16 @@ agreement; no patient data are released, and the figures and tables contain only
 
 **Omer Kahveci**: reproduced LA-CDM; designed, pre-registered and ran the H1--H4 experiments and final
 analyses (separately fine-tuned HA, frozen-HA DA training, deferral, contrastive HA, ablations); found and fixed
-the multi-adapter resume bug; performed the statistical analysis; wrote the paper. **Edward Kemp**: built and
-audited the external validation set of published case reports and its evaluation and disagreement scripts.
-**Piyush Chaudhari**: built the final presentation, its figures and diagrams, and the methods companion; reviewed the literature on sequential diagnosis (Hager et al., LA-CDM, LDTL) for the related work. \todo{Piyush: confirm and add any further contributions.}
+the multi-adapter resume bug; performed the statistical analysis; wrote the paper. **Edward Kempa**: built and
+audited the external validation set of published case reports (\cref{sec-external}, Appendix~\ref{app:external}): selected
+openly licensed reports, extracted them with Llama-3.1-8B under evidence checks, converted them to the MIMIC-CDM
+formats, checked every record against its article and extended the set to 227 patients; wrote its evaluation and
+disagreement scripts and ran the untrained baselines on it; made the animated PowerPoint version of the final
+presentation that the group presented, and streamlined it with Omer Kahveci. With William Kieffer he also built the open case-report EHR testbed
+and search-agent environments of the accompanying paper \citep{kempa2026companion}. **Piyush Chaudhari**: built the final presentation, its figures and diagrams, and the methods companion; reviewed the literature on sequential diagnosis (Hager et al., LA-CDM, LDTL) for the related work. \todo{Piyush: confirm and add any further contributions.}
+**William Kieffer**: built openpatients2, the large-model case-report extraction pipeline with literal evidence checks
+whose design the external set follows, and a FHIR environment for training EHR search agents, both described in the
+accompanying paper \citep{kempa2026companion}.
 
 # Acknowledgements {.unnumbered}
 
